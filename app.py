@@ -1,0 +1,38 @@
+"""Swapdel Streamlit application entrypoint."""
+
+import sys
+from pathlib import Path
+
+import streamlit as st
+
+ROOT_DIR = Path(__file__).resolve().parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from ui import dashboard, model_monitor, model_registry_page, new_ticket, ticket_queue
+from ui.components import NAV_PAGES, render_navigation
+from ui.styles import SWAPDEL_CSS
+
+st.set_page_config(
+    page_title="Swapdel — Every customer message. Routed intelligently.",
+    page_icon="⚡",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+st.markdown(SWAPDEL_CSS, unsafe_allow_html=True)
+
+PAGE_RENDERERS = {
+    "Overview": dashboard.render,
+    "New Ticket": new_ticket.render,
+    "Ticket Queue": ticket_queue.render,
+    "Model Registry": model_registry_page.render,
+    "Model Monitor": model_monitor.render,
+}
+
+active_page = st.session_state.get("active_page", "Overview")
+if active_page not in NAV_PAGES:
+    active_page = "Overview"
+
+render_navigation(active_page)
+PAGE_RENDERERS[active_page]()

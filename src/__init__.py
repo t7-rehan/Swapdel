@@ -1,1 +1,0 @@
-"""Swapdel backend package."""

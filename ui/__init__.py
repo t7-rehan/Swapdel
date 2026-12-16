@@ -1,0 +1,1 @@
+"""Swapdel Streamlit UI package."""

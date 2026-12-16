@@ -1,0 +1,28 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.env
+.env.*
+
+# SQLite runtime databases
+data/*.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Local model caches
+.cache/
+huggingface_cache/
+*.bin
+*.safetensors
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
