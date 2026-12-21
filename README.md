@@ -17,9 +17,11 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 - **Dual-Model + Embedding Orchestration:** Combines zero-shot classification (`MoritzLaurer/deberta-v3-xsmall-zeroshot-v1.1-all-33` with descriptive intent hypotheses + `Other/Uncertain` fallback), 3-class sentiment analysis (`cardiffnlp/twitter-roberta-base-sentiment-latest`), and semantic duplicate detection (`sentence-transformers/all-MiniLM-L6-v2` 384-d cosine similarity).
 - **Centralized `ModelManager`:** Lazy model initialization, `@st.cache_resource` persistence across Streamlit reruns, CPU default execution, optional CUDA support with automatic CPU fallback, and separate load/inference latency tracking.
 - **Business Rules Engine:** Maps categories to support departments, computes `High` / `Medium` / `Low` priority from urgency indicators and issue context (negative sentiment alone never forces `High` priority), and flags uncertain classifications (`NEEDS_REVIEW`) when top-1 score or top-2 margin falls below configurable thresholds.
+- **SLA & Urgency Intelligence (`core/business_rules.py`, `core/sla.py`):** Evaluates 8 deterministic urgency dimensions (`Service downtime`, `Data loss`, `Account compromise`, `Repeated transaction failures`, `Business impact`, `Payment failures`, `Delivery delays`, `Explicit customer urgency`) across `Critical`, `High`, `Medium`, and `Low` levels—strictly independent of sentiment—returning extracted evidence, rule vs. model basis, and human-review requirements. Tracks creation timestamps, configurable demonstration SLA targets (`Critical`: `1h`, `High`: `4h`, `Medium`: `24h`, `Low`: `72h`), deadlines, remaining time, escalation status, awaiting-response counts, and department-wise SLA performance.
 - **SQLite Persistence & Telemetry:** Stores tickets, manual overrides, and per-model `SUCCESS`/`FAILED` inference events using Python's built-in `sqlite3`.
 - **Multilingual Support (`en`, `hi`, `mr`):** Automatic language detection ([core/language_detector.py](core/language_detector.py)), language-aware model selection (`DeBERTa` + `CardiffNLP RoBERTa` + `all-MiniLM-L6-v2` for English; `mDeBERTa-v3-base-mnli-xnli` + `paraphrase-multilingual-MiniLM-L12-v2` for Hindi & Marathi), optional English translation (`Helsinki-NLP/opus-mt-mul-en`) preserving original messages, and explicit rejection of unsupported languages.
-- **5-Page Minimalist AI SaaS UI:** `Overview`, `New Ticket`, `Ticket Queue` (with HITL review), `Model Registry`, `Model Monitor`, and **Model Lab**.
+- **Knowledge Base Intelligence (`core/knowledge_base.py`, `ui/knowledge_base_page.py`):** Authorized upload of `.txt`, `.md`, and `.csv` FAQ documents, section/paragraph chunking, `all-MiniLM-L6-v2` embedding caching, top-3 cosine similarity solution retrieval (`KB_MIN_SIMILARITY_THRESHOLD = 0.25`, `KB_RELIABLE_THRESHOLD = 0.35`), re-indexing/deletion, and strictly grounded draft responses with source citations and insufficient-information flags (never auto-sent).
+- **Minimalist AI SaaS UI (7 Pages):** `Overview`, `New Ticket`, `Ticket Queue` (with HITL review & KB suggestions), `Knowledge Base`, `Model Registry`, `Model Monitor`, and `Model Lab`.
 - **Model Lab Benchmarking (`core/model_lab.py`, `ui/model_lab.py`):** Side-by-side comparison of compatible Hugging Face models on held-out test sets (`evaluation/lab_dataset.py`), measuring cold-start load, cold 1st inference, warm avg/p95 latency, model weights memory, Accuracy, Precision, Recall, Macro F1, confusion matrices, and CSV export—isolated from production models.
 
 ---
@@ -30,10 +32,12 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 flowchart TD
     UI["Streamlit UI (app.py + ui/)"] --> Service["TicketService (services/ticket_service.py)"]
     Service --> Analyzer["TicketAnalyzer (core/ticket_analyzer.py)"]
+    Service --> KB["KnowledgeBaseEngine (core/knowledge_base.py)"]
     Analyzer --> Router["ModelRouter (core/model_router.py)"]
     Router --> Manager["ModelManager (core/model_manager.py)"]
+    KB --> Manager
     Manager --> DeBERTa["DeBERTa Zero-Shot Classifier"]
-    Manager --> DistilBERT["DistilBERT SST-2 Sentiment"]
+    Manager --> DistilBERT["Sentiment & Embedding Models"]
     Analyzer --> Rules["Business Rules (core/business_rules.py)"]
     Service --> DB[("SQLiteStore (data/swapdel.db)")]
 ```
@@ -54,12 +58,14 @@ Swapdel/
 │   └── settings.py             # Model IDs, category/department map, thresholds
 ├── core/
 │   ├── __init__.py
-│   ├── business_rules.py       # Department mapping, priority & review rules
+│   ├── business_rules.py       # Department mapping, 8-dimension urgency & review rules
+│   ├── sla.py                  # Configurable SLA targets, deadlines & department metrics
 │   ├── model_manager.py        # Lazy loading, caching, CPU/CUDA fallback
 │   ├── model_router.py         # Task-to-model routing
 │   ├── ticket_analyzer.py      # End-to-end analysis orchestration
 │   ├── model_lab.py            # Side-by-side benchmarking & CSV export
 │   ├── similarity.py           # Cosine similarity & top-K duplicate ranking
+│   ├── knowledge_base.py       # TXT/MD/CSV parsing, KB caching & grounded drafting
 │   └── language_detector.py    # EN / HI / MR detection & unsupported guard
 ├── evaluation/
 │   ├── dev_dataset.py          # Phase 4 dev evaluation set (n=28)
@@ -82,11 +88,14 @@ Swapdel/
 │   ├── ticket_queue.py         # Search, filters, details & manual overrides
 │   ├── model_registry_page.py  # Live model state, load/unload controls
 │   ├── model_monitor.py        # Telemetry charts & inference execution logs
+│   ├── knowledge_base_page.py  # Authorized KB uploads, inspect, delete & re-index
 │   └── model_lab.py            # Model Lab comparison & benchmarking UI
 ├── data/
 │   └── swapdel.db              # Auto-created at runtime (gitignored)
 └── tests/
     ├── test_business_rules.py
+    ├── test_knowledge_base.py
+    ├── test_sla_urgency.py
     ├── test_model_manager.py
     ├── test_model_router.py
     └── test_ticket_service.py

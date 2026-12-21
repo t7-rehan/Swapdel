@@ -3,10 +3,12 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
-from config.settings import DB_PATH
+from config.settings import DB_PATH, ESCALATION_STATUSES, PRIORITY_LEVELS, SLA_TARGET_HOURS
+from core.sla import compute_sla_deadline, format_utc_timestamp
 
 
 class SQLiteStore:
@@ -21,6 +23,7 @@ class SQLiteStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
         try:
             yield conn
         finally:
@@ -56,6 +59,15 @@ class SQLiteStore:
                     original_priority TEXT NOT NULL DEFAULT '',
                     suggested_priority TEXT NOT NULL,
                     priority_reason TEXT NOT NULL,
+                    urgency_signals_json TEXT NOT NULL DEFAULT '[]',
+                    urgency_evidence_json TEXT NOT NULL DEFAULT '[]',
+                    priority_basis TEXT NOT NULL DEFAULT '',
+                    priority_confidence_note TEXT NOT NULL DEFAULT '',
+                    priority_review_required INTEGER NOT NULL DEFAULT 0,
+                    sla_target_hours REAL NOT NULL DEFAULT 24.0,
+                    sla_deadline_at TIMESTAMP,
+                    responded_at TIMESTAMP,
+                    escalation_status TEXT NOT NULL DEFAULT 'None',
                     human_review_status TEXT NOT NULL,
                     review_reason TEXT NOT NULL DEFAULT '',
                     review_outcome TEXT NOT NULL DEFAULT 'PENDING',
@@ -125,6 +137,53 @@ class SQLiteStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kb_documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    source_filename TEXT NOT NULL,
+                    file_type TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    raw_content TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kb_chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id INTEGER NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    source_filename TEXT NOT NULL,
+                    excerpt TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    model_version TEXT NOT NULL,
+                    embedding_json TEXT NOT NULL,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (doc_id) REFERENCES kb_documents (id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sla_settings (
+                    priority TEXT PRIMARY KEY,
+                    target_hours REAL NOT NULL,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            for prio, hours in SLA_TARGET_HOURS.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO sla_settings (priority, target_hours) VALUES (?, ?)",
+                    (prio, float(hours)),
+                )
 
             # Safe migrations for pre-Phase-5 / pre-Phase-12 databases
             self._ensure_column(
@@ -161,6 +220,29 @@ class SQLiteStore:
                 conn, "tickets", "translation_model_id", "TEXT NOT NULL DEFAULT ''"
             )
             self._ensure_column(
+                conn, "tickets", "urgency_signals_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                conn, "tickets", "urgency_evidence_json", "TEXT NOT NULL DEFAULT '[]'"
+            )
+            self._ensure_column(
+                conn, "tickets", "priority_basis", "TEXT NOT NULL DEFAULT ''"
+            )
+            self._ensure_column(
+                conn, "tickets", "priority_confidence_note", "TEXT NOT NULL DEFAULT ''"
+            )
+            self._ensure_column(
+                conn, "tickets", "priority_review_required", "INTEGER NOT NULL DEFAULT 0"
+            )
+            self._ensure_column(
+                conn, "tickets", "sla_target_hours", "REAL NOT NULL DEFAULT 24.0"
+            )
+            self._ensure_column(conn, "tickets", "sla_deadline_at", "TIMESTAMP")
+            self._ensure_column(conn, "tickets", "responded_at", "TIMESTAMP")
+            self._ensure_column(
+                conn, "tickets", "escalation_status", "TEXT NOT NULL DEFAULT 'None'"
+            )
+            self._ensure_column(
                 conn, "inference_events", "status", "TEXT NOT NULL DEFAULT 'SUCCESS'"
             )
             self._ensure_column(
@@ -178,8 +260,70 @@ class SQLiteStore:
             )
             conn.commit()
 
+    def get_sla_targets(self) -> Dict[str, float]:
+        """Return persisted configurable SLA response-time targets in hours."""
+        targets = dict(SLA_TARGET_HOURS)
+        with self._connect() as conn:
+            rows = conn.execute("SELECT priority, target_hours FROM sla_settings").fetchall()
+            for r in rows:
+                if r["priority"] in targets and float(r["target_hours"]) > 0:
+                    targets[r["priority"]] = float(r["target_hours"])
+        return targets
+
+    def set_sla_targets(self, new_targets: Dict[str, float]) -> Dict[str, float]:
+        """Update SLA response-time targets and refresh open unresponded ticket deadlines."""
+        current = self.get_sla_targets()
+        updated: Dict[str, float] = {}
+        for prio in PRIORITY_LEVELS:
+            val = float(new_targets.get(prio, current[prio]))
+            if val <= 0:
+                raise ValueError(f"SLA target for {prio} must be greater than 0 hours.")
+            updated[prio] = round(val, 2)
+
+        with self._connect() as conn:
+            for prio, hours in updated.items():
+                conn.execute(
+                    """
+                    INSERT INTO sla_settings (priority, target_hours, updated_at)
+                    VALUES (?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(priority) DO UPDATE SET
+                        target_hours = excluded.target_hours,
+                        updated_at = CURRENT_TIMESTAMP
+                    """,
+                    (prio, hours),
+                )
+            open_rows = conn.execute(
+                "SELECT id, created_at, suggested_priority FROM tickets WHERE ticket_status = 'New' AND responded_at IS NULL"
+            ).fetchall()
+            for row in open_rows:
+                deadline_str, tgt_hours = compute_sla_deadline(
+                    row["created_at"], row["suggested_priority"], sla_targets=updated
+                )
+                conn.execute(
+                    "UPDATE tickets SET sla_target_hours = ?, sla_deadline_at = ? WHERE id = ?",
+                    (tgt_hours, deadline_str, int(row["id"])),
+                )
+            conn.commit()
+        return updated
+
     def insert_ticket(self, record: Dict[str, Any]) -> int:
-        """Insert a new ticket preserving immutable original AI predictions."""
+        """Insert a new ticket preserving immutable original AI predictions and SLA targets."""
+        sla_targets = self.get_sla_targets()
+        created_at_str = record.get("created_at") or format_utc_timestamp(
+            datetime.now(timezone.utc)
+        )
+        priority = record["suggested_priority"]
+        default_deadline, default_hours = compute_sla_deadline(
+            created_at_str, priority, sla_targets=sla_targets
+        )
+        sla_target_hours = float(record.get("sla_target_hours") or default_hours)
+        sla_deadline_at = record.get("sla_deadline_at") or default_deadline
+        esc_status = record.get(
+            "escalation_status", "Recommended" if priority == "Critical" else "None"
+        )
+        if esc_status not in ESCALATION_STATUSES:
+            esc_status = "None"
+
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -189,11 +333,15 @@ class SQLiteStore:
                     sentiment, sentiment_model_score, sentiment_scores_json,
                     original_department, assigned_department,
                     original_priority, suggested_priority, priority_reason,
+                    urgency_signals_json, urgency_evidence_json,
+                    priority_basis, priority_confidence_note, priority_review_required,
+                    sla_target_hours, sla_deadline_at, responded_at, escalation_status,
                     human_review_status, review_reason, review_outcome,
                     ticket_status, detected_language, language_name,
                     translated_message, translation_model_id,
-                    model_ids, model_loading_time_ms, inference_time_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    model_ids, model_loading_time_ms, inference_time_ms,
+                    created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record["original_message"],
@@ -206,9 +354,18 @@ class SQLiteStore:
                     json.dumps(record.get("sentiment_scores", {})),
                     record.get("original_department", record["assigned_department"]),
                     record["assigned_department"],
-                    record.get("original_priority", record["suggested_priority"]),
-                    record["suggested_priority"],
+                    record.get("original_priority", priority),
+                    priority,
                     record["priority_reason"],
+                    json.dumps(record.get("urgency_signals", [])),
+                    json.dumps(record.get("urgency_evidence", [])),
+                    record.get("priority_basis", ""),
+                    record.get("priority_confidence_note", ""),
+                    1 if record.get("priority_review_required") else 0,
+                    sla_target_hours,
+                    sla_deadline_at,
+                    record.get("responded_at"),
+                    esc_status,
                     record["human_review_status"],
                     record.get("review_reason", ""),
                     record.get("review_outcome", "PENDING"),
@@ -220,6 +377,7 @@ class SQLiteStore:
                     json.dumps(record["model_ids"]),
                     float(record["model_loading_time_ms"]),
                     float(record["inference_time_ms"]),
+                    created_at_str,
                 ),
             )
             conn.commit()
@@ -315,18 +473,50 @@ class SQLiteStore:
             "human_review_status",
             "review_outcome",
             "reviewer_notes",
+            "responded_at",
+            "escalation_status",
+            "sla_target_hours",
+            "sla_deadline_at",
         }
         filtered = {k: v for k, v in updates.items() if k in allowed}
         if not filtered:
             return False
 
         extra_sql = ""
+        extra_params: List[Any] = []
         if updates.get("mark_reviewed"):
-            extra_sql = ", reviewed_at = CURRENT_TIMESTAMP"
+            extra_sql += ", reviewed_at = CURRENT_TIMESTAMP"
 
-        set_clause = ", ".join(f"{col} = ?" for col in filtered)
-        params = list(filtered.values()) + [ticket_id]
+        now_str = format_utc_timestamp(datetime.now(timezone.utc))
+        if (
+            filtered.get("ticket_status") in ("In Progress", "Resolved")
+            and "responded_at" not in filtered
+        ):
+            extra_sql += ", responded_at = COALESCE(responded_at, ?)"
+            extra_params.append(now_str)
+
         with self._connect() as conn:
+            if "suggested_priority" in filtered:
+                row = conn.execute(
+                    "SELECT created_at, escalation_status FROM tickets WHERE id = ?",
+                    (ticket_id,),
+                ).fetchone()
+                if row:
+                    targets = self.get_sla_targets()
+                    deadline_str, tgt_hours = compute_sla_deadline(
+                        row["created_at"], filtered["suggested_priority"], sla_targets=targets
+                    )
+                    filtered["sla_target_hours"] = tgt_hours
+                    filtered["sla_deadline_at"] = deadline_str
+                    if (
+                        filtered["suggested_priority"] == "Critical"
+                        and (row["escalation_status"] or "None") == "None"
+                        and "escalation_status" not in filtered
+                    ):
+                        filtered["escalation_status"] = "Recommended"
+
+            set_clause = ", ".join(f"{col} = ?" for col in filtered)
+            params = list(filtered.values()) + extra_params + [ticket_id]
             cur = conn.execute(
                 f"UPDATE tickets SET {set_clause}{extra_sql}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 params,
@@ -473,4 +663,117 @@ class SQLiteStore:
         """Return all logged inference events ordered newest-first."""
         with self._connect() as conn:
             rows = conn.execute("SELECT * FROM inference_events ORDER BY id DESC").fetchall()
+            return [dict(r) for r in rows]
+
+    def insert_kb_document(
+        self,
+        title: str,
+        source_filename: str,
+        file_type: str,
+        category: str,
+        raw_content: str,
+        content_hash: str,
+    ) -> int:
+        """Store a knowledge-base document and return its ID."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO kb_documents (
+                    title, source_filename, file_type, category, raw_content, content_hash
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (title, source_filename, file_type, category, raw_content, content_hash),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def replace_kb_chunks(self, doc_id: int, chunks: List[Dict[str, Any]]) -> None:
+        """Replace all chunks and embeddings for a KB document."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (int(doc_id),))
+            for item in chunks:
+                conn.execute(
+                    """
+                    INSERT INTO kb_chunks (
+                        doc_id, chunk_index, title, category, source_filename,
+                        excerpt, model_id, model_version, embedding_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        int(doc_id),
+                        int(item["chunk_index"]),
+                        item["title"],
+                        item["category"],
+                        item["source_filename"],
+                        item["excerpt"],
+                        item["model_id"],
+                        item["model_version"],
+                        json.dumps([float(v) for v in item["embedding"]]),
+                    ),
+                )
+            conn.execute(
+                "UPDATE kb_documents SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (int(doc_id),),
+            )
+            conn.commit()
+
+    def list_kb_documents(self) -> List[Dict[str, Any]]:
+        """List all indexed KB documents with chunk counts and embedding metadata."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT d.id, d.title, d.source_filename, d.file_type, d.category,
+                       d.content_hash, d.created_at, d.updated_at,
+                       COUNT(c.id) AS chunk_count,
+                       MAX(c.model_id) AS model_id,
+                       MAX(c.model_version) AS model_version
+                FROM kb_documents d
+                LEFT JOIN kb_chunks c ON c.doc_id = d.id
+                GROUP BY d.id
+                ORDER BY d.id DESC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_kb_document(self, doc_id: int) -> Optional[Dict[str, Any]]:
+        """Retrieve a single KB document including its raw content."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM kb_documents WHERE id = ?", (int(doc_id),)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_kb_document(self, doc_id: int) -> bool:
+        """Delete a KB document and its associated chunks."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM kb_chunks WHERE doc_id = ?", (int(doc_id),))
+            cur = conn.execute("DELETE FROM kb_documents WHERE id = ?", (int(doc_id),))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def list_kb_chunks(
+        self,
+        doc_id: Optional[int] = None,
+        model_id: Optional[str] = None,
+        model_version: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return stored KB chunks and embeddings with optional filters."""
+        clauses: List[str] = []
+        params: List[Any] = []
+        if doc_id is not None:
+            clauses.append("doc_id = ?")
+            params.append(int(doc_id))
+        if model_id:
+            clauses.append("model_id = ?")
+            params.append(model_id)
+        if model_version:
+            clauses.append("model_version = ?")
+            params.append(model_version)
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM kb_chunks {where_sql} ORDER BY doc_id DESC, chunk_index ASC",
+                params,
+            ).fetchall()
             return [dict(r) for r in rows]

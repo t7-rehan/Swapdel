@@ -15,16 +15,20 @@ from config.settings import (
 )
 from ui.components import (
     badge_html,
+    escalation_tone,
     get_ticket_service,
     priority_tone,
     render_html,
+    render_kb_solutions_panel,
     render_page_header,
     render_similar_tickets_panel,
     sentiment_tone,
+    sla_tone,
 )
 
 QUEUE_VIEWS = [
     "All Tickets",
+    "Critical / SLA At-Risk",
     "Needs Review",
     "Reviewed",
     "AI-Approved",
@@ -94,6 +98,15 @@ def render() -> None:
         human_review_status=review_status_arg,
         review_outcome=review_outcome_arg,
     )
+    sla_by_id = {t["id"]: service.get_ticket_sla(t) for t in tickets}
+    if active_view == "Critical / SLA At-Risk":
+        tickets = [
+            t
+            for t in tickets
+            if t["suggested_priority"] == "Critical"
+            or sla_by_id[t["id"]]["sla_status"] in ("Overdue", "Approaching")
+            or sla_by_id[t["id"]]["escalation_status"] in ("Escalated", "Recommended")
+        ]
 
     if not tickets:
         render_html(
@@ -108,6 +121,9 @@ def render() -> None:
 
     df = pd.DataFrame(tickets)
     df["message_preview"] = df["original_message"].map(_preview_text)
+    df["sla_status"] = df["id"].map(lambda tid: sla_by_id[tid]["sla_status"])
+    df["time_remaining"] = df["id"].map(lambda tid: sla_by_id[tid]["time_remaining_label"])
+    df["escalation_state"] = df["id"].map(lambda tid: sla_by_id[tid]["escalation_status"])
     if "final_category" not in df.columns:
         df["final_category"] = df["predicted_category"]
     if "review_outcome" not in df.columns:
@@ -124,6 +140,9 @@ def render() -> None:
         "final_category",
         "assigned_department",
         "suggested_priority",
+        "sla_status",
+        "time_remaining",
+        "escalation_state",
         "human_review_status",
         "review_outcome",
     ]
@@ -137,6 +156,9 @@ def render() -> None:
             "final_category": "Final Category",
             "assigned_department": "Department",
             "suggested_priority": "Priority",
+            "sla_status": "SLA",
+            "time_remaining": "Remaining",
+            "escalation_state": "Escalation",
             "human_review_status": "Review",
             "review_outcome": "Outcome",
         }
@@ -193,6 +215,13 @@ def render() -> None:
         lang_code = ticket.get("detected_language") or "en"
         trans_msg = ticket.get("translated_message") or ""
         trans_model = ticket.get("translation_model_id") or ""
+        ticket_sla = service.get_ticket_sla(ticket)
+        urgency_signals = json.loads(ticket.get("urgency_signals_json") or "[]")
+        urgency_evidence = json.loads(ticket.get("urgency_evidence_json") or "[]")
+        priority_basis = ticket.get("priority_basis") or "Deterministic Business Rule"
+        priority_conf_note = ticket.get("priority_confidence_note") or ""
+        signals_str = ", ".join(urgency_signals) if urgency_signals else "None triggered"
+        evidence_str = ", ".join(f'"{e}"' for e in urgency_evidence) if urgency_evidence else "None (sentiment excluded)"
         trans_html = (
             f'<div class="saas-meta" style="margin:0.45rem 0 0.75rem 0; padding:0.55rem 0.7rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
             f'<strong>English Translation (Agent Aid · {html.escape(trans_model)}):</strong> {html.escape(trans_msg)}</div>'
@@ -204,10 +233,12 @@ def render() -> None:
             f"""
             <div class="saas-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
-                    <div class="saas-label">Ticket #{ticket['id']} &middot; Created {html.escape(str(ticket['created_at']))}</div>
+                    <div class="saas-label">Ticket #{ticket['id']} &middot; Created {html.escape(str(ticket['created_at']))} UTC</div>
                     <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
                         {badge_html(f"{lang_name} ({lang_code})", "gray")}
                         {badge_html(ticket['ticket_status'], status_tone)}
+                        {badge_html(f"SLA: {ticket_sla['sla_status']}", sla_tone(ticket_sla['sla_status']))}
+                        {badge_html(f"Escalation: {ticket_sla['escalation_status']}", escalation_tone(ticket_sla['escalation_status']))}
                         {badge_html(ticket['human_review_status'], review_badge_tone)}
                         {badge_html(outcome, _outcome_tone(outcome))}
                     </div>
@@ -221,6 +252,8 @@ def render() -> None:
                 </div>
                 <div class="saas-meta"><strong>AI Prediction (Immutable):</strong> {html.escape(ticket['predicted_category'])} &middot; score <code>{ticket['category_model_score']:.3f}</code></div>
                 <div class="saas-meta"><strong>AI Suggested Routing:</strong> {html.escape(orig_dept)} &middot; {html.escape(orig_prio)} Priority ({safe_priority_reason})</div>
+                <div class="saas-meta"><strong>Urgency Evidence &amp; Basis:</strong> {html.escape(signals_str)} · Evidence: {html.escape(evidence_str)} · {html.escape(priority_basis)} ({html.escape(priority_conf_note)})</div>
+                <div class="saas-meta"><strong>SLA Target &amp; Deadline:</strong> {ticket_sla['target_hours']:g}h demo target · Deadline <code>{html.escape(ticket_sla['response_deadline'])} UTC</code> · {html.escape(ticket_sla['time_remaining_label'])} · Awaiting Response: {'Yes' if ticket_sla['awaiting_response'] else 'No'}</div>
                 <div class="saas-meta"><strong>Human Review Reason:</strong> {safe_review_reason}</div>
                 <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.75rem 0;" />
                 <div class="saas-meta"><strong>Final Category:</strong> {html.escape(final_cat)} &middot; <strong>Final Dept:</strong> {html.escape(ticket['assigned_department'])} &middot; <strong>Final Priority:</strong> {html.escape(ticket['suggested_priority'])}</div>
@@ -251,7 +284,7 @@ def render() -> None:
             cur_prio = (
                 ticket["suggested_priority"]
                 if ticket["suggested_priority"] in PRIORITY_LEVELS
-                else PRIORITY_LEVELS[1]
+                else "Medium"
             )
             cur_status = (
                 ticket["ticket_status"]
@@ -330,6 +363,31 @@ def render() -> None:
                 )
                 st.rerun()
 
+            st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
+            sla_b1, sla_b2 = st.columns(2)
+            if sla_b1.button(
+                "Mark Response Sent",
+                key=f"mark_resp_{ticket['id']}",
+                type="secondary",
+                width="stretch",
+            ):
+                service.mark_ticket_responded(ticket["id"], ticket_status="In Progress")
+                st.session_state["queue_flash"] = (
+                    f"Recorded initial agent response for Ticket #{ticket['id']}."
+                )
+                st.rerun()
+            if sla_b2.button(
+                "Escalate Ticket",
+                key=f"escalate_t_{ticket['id']}",
+                type="secondary",
+                width="stretch",
+            ):
+                service.escalate_ticket(ticket["id"], escalation_status="Escalated")
+                st.session_state["queue_flash"] = (
+                    f"Escalated Ticket #{ticket['id']} under SLA policy."
+                )
+                st.rerun()
+
     # --- Semantic Duplicate Detection Panel for Selected Ticket ---
     st.write("")
     c_sim_ctrl1, c_sim_ctrl2 = st.columns([2, 1])
@@ -361,3 +419,6 @@ def render() -> None:
         service=service,
         current_ticket=ticket,
     )
+
+    kb_res = service.retrieve_kb_for_ticket(ticket)
+    render_kb_solutions_panel(kb_res, key_prefix=f"queue_{ticket['id']}")

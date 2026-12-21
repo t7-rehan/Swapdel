@@ -1,9 +1,9 @@
 """Ticket analyzer coordinating language detection, model selection, inference, and rules."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from config.settings import MAX_MESSAGE_LENGTH, MIN_MESSAGE_LENGTH
+from config.settings import MAX_MESSAGE_LENGTH, MIN_MESSAGE_LENGTH, SLA_TARGET_HOURS
 from core.business_rules import evaluate_business_rules
 from core.language_detector import UnsupportedLanguageError, detect_language
 from core.model_router import ModelRouter
@@ -41,6 +41,13 @@ class TicketAnalysisResult:
     translation_model_id: str = ""
     translation_load_ms: float = 0.0
     translation_inference_ms: float = 0.0
+    urgency_signals: List[str] = field(default_factory=list)
+    urgency_evidence: List[str] = field(default_factory=list)
+    priority_basis: str = "Deterministic Business Rule"
+    priority_confidence_note: str = ""
+    priority_review_required: bool = False
+    priority_review_reason: str = ""
+    sla_target_hours: float = 24.0
 
 
 def validate_ticket_message(message: str) -> str:
@@ -125,4 +132,13 @@ class TicketAnalyzer:
             translation_model_id=trans_model_id,
             translation_load_ms=trans_load_ms,
             translation_inference_ms=trans_inf_ms,
+            urgency_signals=list(rules_res.urgency_signals),
+            urgency_evidence=list(rules_res.urgency_evidence),
+            priority_basis=rules_res.priority_basis,
+            priority_confidence_note=rules_res.priority_confidence_note,
+            priority_review_required=rules_res.priority_review_required,
+            priority_review_reason=rules_res.priority_review_reason,
+            sla_target_hours=float(
+                SLA_TARGET_HOURS.get(rules_res.priority, SLA_TARGET_HOURS["Medium"])
+            ),
         )

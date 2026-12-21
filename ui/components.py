@@ -12,6 +12,7 @@ NAV_PAGES = [
     "Overview",
     "New Ticket",
     "Ticket Queue",
+    "Knowledge Base",
     "Model Registry",
     "Model Monitor",
     "Model Lab",
@@ -37,7 +38,23 @@ def badge_html(text: str, tone: str = "gray") -> str:
 
 def priority_tone(priority: str) -> str:
     """Map priority level to semantic pill tone."""
-    return {"High": "red", "Medium": "amber", "Low": "green"}.get(priority, "gray")
+    return {"Critical": "critical", "High": "red", "Medium": "amber", "Low": "green"}.get(
+        priority, "gray"
+    )
+
+
+def sla_tone(sla_status: str) -> str:
+    """Map SLA state to semantic pill tone."""
+    return {"Overdue": "red", "Approaching": "amber", "On Track": "blue", "Met": "green"}.get(
+        sla_status, "gray"
+    )
+
+
+def escalation_tone(esc_status: str) -> str:
+    """Map escalation status to semantic pill tone."""
+    return {"Escalated": "critical", "Recommended": "amber", "None": "gray"}.get(
+        esc_status, "gray"
+    )
 
 
 def sentiment_tone(sentiment: str) -> str:
@@ -197,7 +214,11 @@ def render_pipeline_flow(analysis: Optional[TicketAnalysisResult] = None) -> Non
             )
 
 
-def render_analysis_result(ticket_id: int, analysis: TicketAnalysisResult) -> None:
+def render_analysis_result(
+    ticket_id: int,
+    analysis: TicketAnalysisResult,
+    sla_info: Optional[Dict[str, Any]] = None,
+) -> None:
     """Render clean, scannable result cards after live AI ticket analysis."""
     lang_pill = badge_html(f"{analysis.language_name} ({analysis.detected_language})", "gray")
     dept_pill = badge_html(analysis.assigned_department, "blue")
@@ -210,6 +231,39 @@ def render_analysis_result(ticket_id: int, analysis: TicketAnalysisResult) -> No
     )
     review_tone = "amber" if analysis.human_review_status == "NEEDS_REVIEW" else "green"
     review_pill = badge_html(analysis.human_review_status, review_tone)
+
+    sla_pill = ""
+    sla_line = (
+        f'<div class="saas-meta"><strong>Demo SLA Target:</strong> '
+        f'{analysis.sla_target_hours:g}h response window (configurable demonstration default)</div>'
+    )
+    if sla_info:
+        sla_pill = " " + badge_html(f"SLA: {sla_info['sla_status']}", sla_tone(sla_info["sla_status"]))
+        esc_badge = (
+            " " + badge_html(f"Escalation: {sla_info['escalation_status']}", escalation_tone(sla_info["escalation_status"]))
+            if sla_info.get("escalation_status", "None") != "None"
+            else ""
+        )
+        sla_pill = f"{sla_pill}{esc_badge}"
+        sla_line = (
+            f'<div class="saas-meta"><strong>SLA Tracking:</strong> '
+            f'{sla_info["target_hours"]:g}h demo target · Deadline <code>{html.escape(sla_info["response_deadline"])} UTC</code> · '
+            f'{html.escape(sla_info["time_remaining_label"])} · Escalation: {html.escape(sla_info["escalation_status"])}</div>'
+        )
+
+    evidence_text = (
+        ", ".join(f'"{html.escape(e)}"' for e in analysis.urgency_evidence)
+        if analysis.urgency_evidence
+        else "None matched (sentiment excluded from priority)"
+    )
+    signals_text = (
+        ", ".join(html.escape(s) for s in analysis.urgency_signals)
+        if analysis.urgency_signals
+        else "No urgency dimensions triggered"
+    )
+    prio_review_text = html.escape(
+        analysis.priority_review_reason or "Standard deterministic priority rule applied"
+    )
 
     translation_block = ""
     if analysis.translated_message:
@@ -224,15 +278,19 @@ def render_analysis_result(ticket_id: int, analysis: TicketAnalysisResult) -> No
         <div class="saas-card">
             <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.75rem;">
                 <div>
-                    <div class="saas-label">Ticket #{ticket_id} · Routing Decision</div>
+                    <div class="saas-label">Ticket #{ticket_id} · Routing &amp; SLA Decision</div>
                     <div class="saas-value">{html.escape(analysis.predicted_category)} &rarr; {html.escape(analysis.assigned_department)}</div>
                     <div class="saas-meta"><strong>Original ({html.escape(analysis.language_name)}):</strong> {html.escape(analysis.message)}</div>
                     {translation_block}
-                    <div class="saas-meta" style="margin-top:0.45rem;"><strong>Priority rule:</strong> {html.escape(analysis.priority_reason)}</div>
-                    <div class="saas-meta"><strong>Review check:</strong> {html.escape(analysis.review_reason)}</div>
+                    <div class="saas-meta" style="margin-top:0.45rem;"><strong>Priority Reason:</strong> {html.escape(analysis.priority_reason)}</div>
+                    <div class="saas-meta"><strong>Rule vs Model Basis:</strong> {html.escape(analysis.priority_basis)} &middot; {html.escape(analysis.priority_confidence_note)}</div>
+                    <div class="saas-meta"><strong>Urgency Dimensions &amp; Evidence:</strong> {signals_text} &middot; Evidence: {evidence_text}</div>
+                    <div class="saas-meta"><strong>Priority Review Check:</strong> {prio_review_text}</div>
+                    <div class="saas-meta"><strong>Category Review Check:</strong> {html.escape(analysis.review_reason)}</div>
+                    {sla_line}
                 </div>
                 <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
-                    {lang_pill} {dept_pill} {prio_pill} {sent_pill} {review_pill}
+                    {lang_pill} {dept_pill} {prio_pill} {sent_pill} {review_pill}{sla_pill}
                 </div>
             </div>
         </div>
@@ -372,3 +430,76 @@ def render_similar_tickets_panel(
                     f"Marked Ticket #{cur_id} as distinct from Ticket #{tid}."
                 )
                 st.rerun()
+
+
+def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
+    """Display top-3 Knowledge Base solutions and an optional grounded draft response."""
+    st.markdown(
+        '<div class="section-kicker">Knowledge Base Suggested Solutions</div>',
+        unsafe_allow_html=True,
+    )
+
+    matches = getattr(kb_result, "matches", []) or []
+    st.caption(
+        "Top 3 semantically retrieved excerpts from company Knowledge Base documents "
+        "(cosine similarity; grounded drafts never invent policies or auto-send)."
+    )
+
+    if not matches:
+        reason = getattr(kb_result, "insufficiency_reason", "") or "No relevant KB matches found."
+        render_html(
+            f"""
+            <div class="empty-state" style="padding:1.5rem 1.25rem;">
+                <h4>No reliable Knowledge Base solution found</h4>
+                <p>{html.escape(reason)}</p>
+            </div>
+            """
+        )
+        return
+
+    for match in matches:
+        cat_badge = badge_html(match["category"], "blue" if match.get("category_match") else "gray")
+        sim_badge = badge_html(f"Similarity {match['similarity_score']:.3f}", "blue")
+        render_html(
+            f"""
+            <div class="saas-card" style="padding:1rem 1.25rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
+                    <div>
+                        <strong>{html.escape(match["title"])}</strong>
+                        <span class="saas-meta" style="margin-left:0.5rem;">Source: <code>{html.escape(match["source_filename"])}</code></span>
+                    </div>
+                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                        {cat_badge} {sim_badge}
+                    </div>
+                </div>
+                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:#334155; line-height:1.55;">
+                    {html.escape(match["excerpt"])}
+                </p>
+            </div>
+            """
+        )
+
+    if getattr(kb_result, "sufficient_info", False):
+        sources_html = " ".join(
+            badge_html(src, "green") for src in getattr(kb_result, "supporting_sources", [])
+        )
+        render_html(
+            f"""
+            <div class="saas-card" style="padding:0.95rem 1.2rem; border-color:#A7F3D0; background:#F0FDF4;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <span class="pill pill-green">Grounded Draft Response · Review Before Sending</span>
+                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">{sources_html}</div>
+                </div>
+            </div>
+            """
+        )
+        st.text_area(
+            "Draft Customer Response (Editable — Never Auto-Sent)",
+            value=kb_result.draft_response,
+            height=170,
+            key=f"{key_prefix}_kb_draft",
+        )
+    else:
+        st.warning(
+            f"**Insufficient Grounded Information:** {kb_result.insufficiency_reason}"
+        )

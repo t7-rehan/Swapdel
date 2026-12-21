@@ -475,6 +475,7 @@ code, pre, .mono {
 .pill-green { background: var(--success-bg); color: var(--success-fg); border: 1px solid var(--success-border); }
 .pill-amber { background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-border); }
 .pill-red { background: var(--danger-bg); color: var(--danger-fg); border: 1px solid var(--danger-border); }
+.pill-critical { background: #7F1D1D; color: #FFFFFF; border: 1px solid #991B1B; }
 .pill-gray { background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border-hairline); }
 
 /* Standard Inputs & Controls */

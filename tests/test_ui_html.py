@@ -23,7 +23,15 @@ def test_all_pages_render_clean_html_without_code_blocks(monkeypatch):
     assert not at.exception, at.exception
     _assert_no_indented_html_blocks(at, "Overview")
 
-    for page in ["New Ticket", "Ticket Queue", "Model Registry", "Model Monitor", "Model Lab", "Overview"]:
+    for page in [
+        "New Ticket",
+        "Ticket Queue",
+        "Knowledge Base",
+        "Model Registry",
+        "Model Monitor",
+        "Model Lab",
+        "Overview",
+    ]:
         at.button(key=f"nav_{page}").click().run()
         assert not at.exception, f"Exception on {page}: {at.exception}"
         _assert_no_indented_html_blocks(at, page)

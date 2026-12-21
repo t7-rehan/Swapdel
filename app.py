@@ -9,7 +9,15 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from ui import dashboard, model_lab, model_monitor, model_registry_page, new_ticket, ticket_queue
+from ui import (
+    dashboard,
+    knowledge_base_page,
+    model_lab,
+    model_monitor,
+    model_registry_page,
+    new_ticket,
+    ticket_queue,
+)
 from ui.components import NAV_PAGES, render_navigation
 from ui.styles import SWAPDEL_CSS
 
@@ -26,6 +34,7 @@ PAGE_RENDERERS = {
     "Overview": dashboard.render,
     "New Ticket": new_ticket.render,
     "Ticket Queue": ticket_queue.render,
+    "Knowledge Base": knowledge_base_page.render,
     "Model Registry": model_registry_page.render,
     "Model Monitor": model_monitor.render,
     "Model Lab": model_lab.render,

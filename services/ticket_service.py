@@ -1,5 +1,6 @@
 """Ticket lifecycle, human-in-the-loop review, and analytics service."""
 
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from config.settings import (
@@ -7,11 +8,21 @@ from config.settings import (
     DUPLICATE_RELATION_STATUSES,
     EMBEDDING_MODEL_ID,
     EMBEDDING_MODEL_VERSION,
+    ESCALATION_STATUSES,
+    KB_MIN_SIMILARITY_THRESHOLD,
+    KB_RELIABLE_THRESHOLD,
+    KB_TOP_K,
     MULTILINGUAL_EMBEDDING_MODEL_ID,
     MULTILINGUAL_EMBEDDING_VERSION,
     SENTIMENT_MODEL_ID,
     SIMILARITY_THRESHOLD,
     TOP_SIMILAR_LIMIT,
+)
+from core.knowledge_base import (
+    KBRetrievalResult,
+    KnowledgeBaseEngine,
+    ParsedKBEntry,
+    parse_kb_upload,
 )
 from core.model_lab import (
     ModelBenchmarkResult,
@@ -23,6 +34,11 @@ from core.model_lab import (
 from core.model_manager import ModelManager, get_model_manager
 from core.model_router import ModelRouter
 from core.similarity import rank_similar_tickets
+from core.sla import (
+    compute_sla_dashboard_metrics,
+    evaluate_ticket_sla,
+    format_utc_timestamp,
+)
 from core.ticket_analyzer import TicketAnalysisResult, TicketAnalyzer, validate_ticket_message
 from database.sqlite_store import SQLiteStore
 
@@ -39,6 +55,7 @@ class TicketService:
         self._manager = manager or get_model_manager()
         self._analyzer = analyzer or TicketAnalyzer(router=ModelRouter(manager=self._manager))
         self._store = store or SQLiteStore()
+        self._kb = KnowledgeBaseEngine(manager=self._manager, store=self._store)
 
     def create_ticket(
         self,
@@ -86,6 +103,14 @@ class TicketService:
                 "original_priority": analysis.suggested_priority,
                 "suggested_priority": analysis.suggested_priority,
                 "priority_reason": analysis.priority_reason,
+                "urgency_signals": analysis.urgency_signals,
+                "urgency_evidence": analysis.urgency_evidence,
+                "priority_basis": analysis.priority_basis,
+                "priority_confidence_note": analysis.priority_confidence_note,
+                "priority_review_required": analysis.priority_review_required,
+                "escalation_status": (
+                    "Recommended" if analysis.suggested_priority == "Critical" else "None"
+                ),
                 "human_review_status": analysis.human_review_status,
                 "review_reason": analysis.review_reason,
                 "review_outcome": "PENDING",
@@ -141,10 +166,25 @@ class TicketService:
             similarity_threshold=similarity_threshold,
         )
 
+        kb_query = analysis.translated_message or analysis.message
+        kb_solutions = self.retrieve_kb_solutions(
+            query_text=kb_query,
+            predicted_category=analysis.predicted_category,
+        )
+        stored_ticket = self._store.get_ticket(ticket_id) or {}
+        sla_targets = self.get_sla_targets()
+        analysis.sla_target_hours = float(
+            stored_ticket.get("sla_target_hours")
+            or sla_targets.get(analysis.suggested_priority, analysis.sla_target_hours)
+        )
+        sla_info = evaluate_ticket_sla(stored_ticket, sla_targets=sla_targets) if stored_ticket else {}
+
         return {
             "ticket_id": ticket_id,
             "analysis": analysis,
             "similar_tickets": similar_tickets,
+            "kb_solutions": kb_solutions,
+            "sla": sla_info,
         }
 
     @staticmethod
@@ -304,6 +344,176 @@ class TicketService:
             raise ValueError("A ticket cannot be marked as a duplicate of itself.")
         return self._store.update_duplicate_relation(ticket_id, status, related_ticket_id)
 
+    # --- Knowledge Base Management & Retrieval ---
+
+    def upload_kb_document(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        default_category: str = "General Inquiry",
+        is_authorized: bool = True,
+    ) -> List[int]:
+        """Parse, chunk, embed, and store TXT/Markdown/CSV KB uploads for authorized users."""
+        if not is_authorized:
+            raise PermissionError("Authorization required to upload Knowledge Base documents.")
+        entries = parse_kb_upload(filename, raw_bytes, default_category=default_category)
+        return self._kb.index_parsed_entries(entries)
+
+    def list_kb_documents(self) -> List[Dict[str, Any]]:
+        """List all indexed Knowledge Base documents."""
+        return self._store.list_kb_documents()
+
+    def get_kb_document(self, doc_id: int) -> Optional[Dict[str, Any]]:
+        """Retrieve a single Knowledge Base document with raw content."""
+        return self._store.get_kb_document(doc_id)
+
+    def get_kb_chunks(self, doc_id: int) -> List[Dict[str, Any]]:
+        """Return indexed excerpts for a KB document."""
+        return self._store.list_kb_chunks(doc_id=doc_id)
+
+    def delete_kb_document(self, doc_id: int, is_authorized: bool = True) -> bool:
+        """Delete a KB document and invalidate cached embeddings."""
+        if not is_authorized:
+            raise PermissionError("Authorization required to delete Knowledge Base documents.")
+        deleted = self._store.delete_kb_document(doc_id)
+        if deleted:
+            self._kb.invalidate_cache()
+        return deleted
+
+    def reindex_kb(self, is_authorized: bool = True) -> int:
+        """Re-chunk and re-embed all Knowledge Base documents."""
+        if not is_authorized:
+            raise PermissionError("Authorization required to re-index the Knowledge Base.")
+        return self._kb.reindex_all()
+
+    def retrieve_kb_solutions(
+        self,
+        query_text: str,
+        predicted_category: Optional[str] = None,
+        top_k: int = KB_TOP_K,
+        min_score: float = KB_MIN_SIMILARITY_THRESHOLD,
+        reliable_threshold: float = KB_RELIABLE_THRESHOLD,
+    ) -> KBRetrievalResult:
+        """Retrieve top KB solutions and optional grounded draft without failing ticket routing."""
+        try:
+            return self._kb.retrieve(
+                query_text=query_text,
+                predicted_category=predicted_category,
+                top_k=top_k,
+                min_score=min_score,
+                reliable_threshold=reliable_threshold,
+            )
+        except Exception as exc:
+            return KBRetrievalResult(
+                query_text=query_text,
+                predicted_category=predicted_category,
+                matches=[],
+                sufficient_info=False,
+                insufficiency_reason=f"Knowledge Base retrieval unavailable: {exc}",
+                draft_response="",
+                supporting_sources=[],
+            )
+
+    def retrieve_kb_for_ticket(self, ticket: Dict[str, Any]) -> KBRetrievalResult:
+        """Retrieve KB solutions for an existing stored ticket."""
+        query = ticket.get("translated_message") or ticket["original_message"]
+        cat = ticket.get("final_category") or ticket.get("predicted_category")
+        return self.retrieve_kb_solutions(query_text=query, predicted_category=cat)
+
+    def seed_sample_kb(self, is_authorized: bool = True) -> List[int]:
+        """Seed clearly labeled sample company KB FAQs for demonstration."""
+        if not is_authorized:
+            raise PermissionError("Authorization required to seed Knowledge Base documents.")
+        sample_entries = [
+            ParsedKBEntry(
+                title="Duplicate Billing Charges Resolution",
+                source_filename="billing_faq.md",
+                file_type="md",
+                category="Billing/Payment",
+                raw_content=(
+                    "If a customer was billed or charged twice for the same order, verify the duplicate "
+                    "transaction IDs. Pending authorization holds drop within 3-5 business days; confirmed "
+                    "duplicate captures are refunded in full by Finance within 24 hours."
+                ),
+                chunks=[
+                    "If a customer was billed or charged twice for the same order, verify the duplicate "
+                    "transaction IDs. Pending authorization holds drop within 3-5 business days; confirmed "
+                    "duplicate captures are refunded in full by Finance within 24 hours."
+                ],
+            ),
+            ParsedKBEntry(
+                title="Delayed or Missing Package Escalation",
+                source_filename="shipping_sop.md",
+                file_type="md",
+                category="Delivery/Shipping",
+                raw_content=(
+                    "When a shipment has passed its estimated delivery date or tracking is stalled for over "
+                    "48 hours, Logistics opens a carrier trace and issues a replacement or refund if lost."
+                ),
+                chunks=[
+                    "When a shipment has passed its estimated delivery date or tracking is stalled for over "
+                    "48 hours, Logistics opens a carrier trace and issues a replacement or refund if lost."
+                ],
+            ),
+            ParsedKBEntry(
+                title="30-Day Return and Refund Policy",
+                source_filename="returns_policy.md",
+                file_type="md",
+                category="Refund/Return",
+                raw_content=(
+                    "Customers can return items within 30 days of delivery. Damaged or defective items "
+                    "qualify for a prepaid return shipping label and full refund to the original payment method."
+                ),
+                chunks=[
+                    "Customers can return items within 30 days of delivery. Damaged or defective items "
+                    "qualify for a prepaid return shipping label and full refund to the original payment method."
+                ],
+            ),
+            ParsedKBEntry(
+                title="Account Password Reset & Lockout Recovery",
+                source_filename="account_access.txt",
+                file_type="txt",
+                category="Account/Login",
+                raw_content=(
+                    "Use Forgot Password on the sign-in page; reset links expire after 15 minutes. "
+                    "Accounts locked after repeated attempts unlock automatically in 30 minutes or via identity verification."
+                ),
+                chunks=[
+                    "Use Forgot Password on the sign-in page; reset links expire after 15 minutes. "
+                    "Accounts locked after repeated attempts unlock automatically in 30 minutes or via identity verification."
+                ],
+            ),
+            ParsedKBEntry(
+                title="Application Crash & HTTP 500 Troubleshooting",
+                source_filename="tech_support_runbook.md",
+                file_type="md",
+                category="Technical Issue",
+                raw_content=(
+                    "For app crashes, login loops, or HTTP 500 errors, capture the app version and OS logs, "
+                    "clear browser/app session cache, and escalate persistent failures to Technical Support Engineering."
+                ),
+                chunks=[
+                    "For app crashes, login loops, or HTTP 500 errors, capture the app version and OS logs, "
+                    "clear browser/app session cache, and escalate persistent failures to Technical Support Engineering."
+                ],
+            ),
+            ParsedKBEntry(
+                title="Support Hours & Standard Plans",
+                source_filename="general_faq.txt",
+                file_type="txt",
+                category="General Inquiry",
+                raw_content=(
+                    "Customer support operates Monday through Friday, 9 AM to 6 PM local time. "
+                    "Standard pricing tiers and annual nonprofit discounts are published on the billing portal."
+                ),
+                chunks=[
+                    "Customer support operates Monday through Friday, 9 AM to 6 PM local time. "
+                    "Standard pricing tiers and annual nonprofit discounts are published on the billing portal."
+                ],
+            ),
+        ]
+        return self._kb.index_parsed_entries(sample_entries)
+
     def get_ticket(self, ticket_id: int) -> Optional[Dict[str, Any]]:
         """Retrieve a single ticket by ID."""
         return self._store.get_ticket(ticket_id)
@@ -410,6 +620,52 @@ class TicketService:
     def update_priority(self, ticket_id: int, priority: str) -> bool:
         """Update suggested priority without overwriting original_priority."""
         return self._store.update_ticket_fields(ticket_id, {"suggested_priority": priority})
+
+    def get_sla_targets(self) -> Dict[str, float]:
+        """Return configured SLA response-time targets in hours."""
+        return self._store.get_sla_targets()
+
+    def update_sla_targets(self, targets: Dict[str, float]) -> Dict[str, float]:
+        """Persist configurable SLA target hours per priority level."""
+        return self._store.set_sla_targets(targets)
+
+    def get_ticket_sla(
+        self, ticket: Dict[str, Any], now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Evaluate real-time SLA status and countdown for a stored ticket."""
+        return evaluate_ticket_sla(
+            ticket, sla_targets=self.get_sla_targets(), now=now
+        )
+
+    def get_sla_dashboard_metrics(
+        self, now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Compute SLA approaching, overdue, critical, awaiting-response, and department metrics."""
+        return compute_sla_dashboard_metrics(
+            self._store.list_tickets(),
+            sla_targets=self.get_sla_targets(),
+            now=now,
+        )
+
+    def mark_ticket_responded(
+        self, ticket_id: int, ticket_status: str = "In Progress"
+    ) -> bool:
+        """Stamp first response timestamp so the ticket leaves awaiting-response state."""
+        now_str = format_utc_timestamp(datetime.now(timezone.utc))
+        return self._store.update_ticket_fields(
+            ticket_id,
+            {"responded_at": now_str, "ticket_status": ticket_status},
+        )
+
+    def escalate_ticket(
+        self, ticket_id: int, escalation_status: str = "Escalated"
+    ) -> bool:
+        """Update a ticket's SLA escalation status safely."""
+        if escalation_status not in ESCALATION_STATUSES:
+            raise ValueError(f"Invalid escalation status: {escalation_status}")
+        return self._store.update_ticket_fields(
+            ticket_id, {"escalation_status": escalation_status}
+        )
 
     def update_human_review_status(self, ticket_id: int, review_status: str) -> bool:
         """Update human review status."""

@@ -7,6 +7,7 @@ from ui.components import (
     get_ticket_service,
     render_analysis_result,
     render_html,
+    render_kb_solutions_panel,
     render_page_header,
     render_pipeline_flow,
     render_similar_tickets_panel,
@@ -94,7 +95,12 @@ def render() -> None:
 
     last_res = st.session_state.get("new_ticket_last_result")
     if last_res:
-        render_analysis_result(last_res["ticket_id"], last_res["analysis"])
+        render_analysis_result(
+            last_res["ticket_id"], last_res["analysis"], sla_info=last_res.get("sla")
+        )
+        kb_sol = last_res.get("kb_solutions")
+        if kb_sol is not None:
+            render_kb_solutions_panel(kb_sol, key_prefix=f"new_t_{last_res['ticket_id']}")
         created_ticket = service.get_ticket(last_res["ticket_id"])
         render_similar_tickets_panel(
             similar_tickets=last_res.get("similar_tickets", []),

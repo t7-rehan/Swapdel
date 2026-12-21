@@ -120,10 +120,109 @@ def render() -> None:
 
     last_res = st.session_state.get("overview_last_result")
     if last_res:
-        render_analysis_result(last_res["ticket_id"], last_res["analysis"])
+        render_analysis_result(
+            last_res["ticket_id"], last_res["analysis"], sla_info=last_res.get("sla")
+        )
 
     st.markdown('<div class="section-kicker">Processing Pipeline</div>', unsafe_allow_html=True)
     render_pipeline_flow(last_res["analysis"] if last_res else None)
+
+    st.markdown('<div class="section-kicker">SLA &amp; Urgency Operations</div>', unsafe_allow_html=True)
+    sla_metrics = service.get_sla_dashboard_metrics()
+    sla_targets = service.get_sla_targets()
+    render_metric_strip(
+        [
+            {
+                "label": "Critical Tickets",
+                "value": str(sla_metrics["critical_open_count"]),
+                "meta": f"{sla_metrics['critical_count']} total · {sla_targets['Critical']:g}h demo target",
+            },
+            {
+                "label": "SLA Approaching",
+                "value": str(sla_metrics["approaching_count"]),
+                "meta": "Within 25% of deadline window",
+            },
+            {
+                "label": "Overdue Tickets",
+                "value": str(sla_metrics["overdue_open_count"]),
+                "meta": f"{sla_metrics['overdue_count']} total breached",
+            },
+            {
+                "label": "Awaiting Response",
+                "value": str(sla_metrics["awaiting_response_count"]),
+                "meta": f"{sla_metrics['escalated_count']} escalations active/recommended",
+            },
+        ]
+    )
+
+    sla_c1, sla_c2 = st.columns([1.4, 3.6])
+    sla_c1.button(
+        "Open Critical & At-Risk SLA →",
+        key="ov_open_at_risk_sla",
+        type="secondary",
+        on_click=_jump_to_queue,
+        args=("Critical / SLA At-Risk",),
+        width="stretch",
+    )
+    with sla_c2.expander("Configure Demonstration SLA Targets (Hours — Not Universal Standards)"):
+        t1, t2, t3, t4, t5 = st.columns([1, 1, 1, 1, 1.1])
+        crit_h = t1.number_input("Critical (h)", min_value=0.25, max_value=168.0, value=float(sla_targets["Critical"]), step=0.5, key="sla_cfg_crit")
+        high_h = t2.number_input("High (h)", min_value=0.5, max_value=168.0, value=float(sla_targets["High"]), step=1.0, key="sla_cfg_high")
+        med_h = t3.number_input("Medium (h)", min_value=1.0, max_value=336.0, value=float(sla_targets["Medium"]), step=2.0, key="sla_cfg_med")
+        low_h = t4.number_input("Low (h)", min_value=1.0, max_value=720.0, value=float(sla_targets["Low"]), step=4.0, key="sla_cfg_low")
+        if t5.button("Save SLA Targets", key="sla_cfg_save", type="primary", width="stretch"):
+            service.update_sla_targets({"Critical": crit_h, "High": high_h, "Medium": med_h, "Low": low_h})
+            st.rerun()
+
+    if sla_metrics["total_tickets"] > 0:
+        d_left, d_right = st.columns(2)
+        with d_left:
+            with st.container(border=True):
+                st.markdown("**Department-Wise SLA Performance**")
+                dept_sla_df = pd.DataFrame(sla_metrics["department_performance"])[
+                    [
+                        "department",
+                        "total_tickets",
+                        "awaiting_response",
+                        "critical_high_count",
+                        "approaching_count",
+                        "overdue_count",
+                        "sla_compliance_pct",
+                        "escalated_count",
+                    ]
+                ].rename(
+                    columns={
+                        "department": "Department",
+                        "total_tickets": "Total",
+                        "awaiting_response": "Awaiting",
+                        "critical_high_count": "Crit/High",
+                        "approaching_count": "Approaching",
+                        "overdue_count": "Overdue",
+                        "sla_compliance_pct": "On-Time %",
+                        "escalated_count": "Escalated",
+                    }
+                )
+                st.dataframe(dept_sla_df, width="stretch", hide_index=True)
+
+        with d_right:
+            with st.container(border=True):
+                st.markdown("**At-Risk & Critical SLA Watchlist**")
+                if sla_metrics["at_risk_tickets"]:
+                    risk_df = pd.DataFrame(sla_metrics["at_risk_tickets"])[
+                        ["id", "priority", "department", "sla_status", "time_remaining_label", "escalation_status"]
+                    ].rename(
+                        columns={
+                            "id": "ID",
+                            "priority": "Priority",
+                            "department": "Department",
+                            "sla_status": "SLA",
+                            "time_remaining_label": "Remaining",
+                            "escalation_status": "Escalation",
+                        }
+                    )
+                    st.dataframe(risk_df, width="stretch", hide_index=True)
+                else:
+                    st.caption("No open critical, approaching, or overdue tickets at this time.")
 
     st.markdown('<div class="section-kicker">Human Review Queue & Workspace Snapshot</div>', unsafe_allow_html=True)
     analytics = service.get_review_analytics()
