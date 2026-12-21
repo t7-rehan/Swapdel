@@ -9,6 +9,7 @@ from config.settings import (
     MEDIUM_URGENCY_KEYWORDS,
     REVIEW_MARGIN_THRESHOLD,
     REVIEW_SCORE_THRESHOLD,
+    UNCERTAIN_CATEGORY,
 )
 
 
@@ -58,6 +59,7 @@ def assign_priority(
 
 def evaluate_human_review(
     ranked_scores: List[Tuple[str, float]],
+    predicted_category: Optional[str] = None,
     score_threshold: float = REVIEW_SCORE_THRESHOLD,
     margin_threshold: float = REVIEW_MARGIN_THRESHOLD,
 ) -> Tuple[str, str]:
@@ -66,6 +68,13 @@ def evaluate_human_review(
         return "NEEDS_REVIEW", "No classification scores returned"
 
     top_cat, top_score = ranked_scores[0]
+    effective_cat = predicted_category or top_cat
+    if effective_cat == UNCERTAIN_CATEGORY:
+        return (
+            "NEEDS_REVIEW",
+            f"Predicted {UNCERTAIN_CATEGORY} (top model score {top_score:.2f}); manual triage required",
+        )
+
     if top_score < score_threshold:
         return (
             "NEEDS_REVIEW",
@@ -89,15 +98,18 @@ def evaluate_business_rules(
     ranked_scores: List[Tuple[str, float]],
     sentiment: str,
     sentiment_score: float,
+    predicted_category: Optional[str] = None,
 ) -> BusinessRulesResult:
     """Combine department mapping, priority assignment, and human-review evaluation."""
     _ = (sentiment, sentiment_score)
-    top_category = ranked_scores[0][0] if ranked_scores else "General Inquiry"
+    top_category = predicted_category or (ranked_scores[0][0] if ranked_scores else "General Inquiry")
     top_score = ranked_scores[0][1] if ranked_scores else 0.0
 
     department = assign_department(top_category)
     priority, priority_reason = assign_priority(message, top_category, top_score)
-    review_status, review_reason = evaluate_human_review(ranked_scores)
+    review_status, review_reason = evaluate_human_review(
+        ranked_scores, predicted_category=top_category
+    )
 
     return BusinessRulesResult(
         department=department,

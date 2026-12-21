@@ -8,7 +8,7 @@ from core.model_manager import ModelInferenceError, ModelLoadError, ModelManager
 def test_registry_initial_state():
     mgr = ModelManager(allow_cuda=False)
     models = mgr.list_models()
-    assert len(models) == 2
+    assert len(models) == 6
     assert all(m["status"] == "Unloaded" for m in models)
     assert all(m["device"] == "unloaded" for m in models)
 
@@ -57,7 +57,7 @@ def test_cuda_oom_falls_back_to_cpu(monkeypatch):
         return lambda text: [{"label": "POSITIVE", "score": 0.95}]
 
     monkeypatch.setattr("core.model_manager._create_hf_pipeline", _fake_init)
-    monkeypatch.setattr(ModelManager, "_resolve_device_index", lambda self: 0)
+    monkeypatch.setattr(ModelManager, "_resolve_device_index", lambda self, pref="auto": 0)
 
     mgr = ModelManager(allow_cuda=True)
     entry = mgr.load_model("sentiment")

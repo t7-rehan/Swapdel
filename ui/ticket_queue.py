@@ -1,4 +1,4 @@
-"""Ticket Queue page: search, filters, ticket details, and manual overrides."""
+"""Ticket Queue & Human-in-the-Loop (HITL) Review workspace backed by SQLite."""
 
 import html
 import json
@@ -7,35 +7,83 @@ import pandas as pd
 import streamlit as st
 
 from config.settings import (
-    CATEGORIES,
+    ALL_CATEGORIES,
     DEPARTMENT_MAP,
-    HUMAN_REVIEW_STATUSES,
     PRIORITY_LEVELS,
+    SIMILARITY_THRESHOLD,
     TICKET_STATUSES,
 )
-from ui.components import badge_html, get_ticket_service, priority_tone, sentiment_tone
+from ui.components import (
+    badge_html,
+    get_ticket_service,
+    priority_tone,
+    render_html,
+    render_page_header,
+    render_similar_tickets_panel,
+    sentiment_tone,
+)
+
+QUEUE_VIEWS = [
+    "All Tickets",
+    "Needs Review",
+    "Reviewed",
+    "AI-Approved",
+    "Corrected",
+]
+
+
+def _preview_text(text: str, limit: int = 64) -> str:
+    clean = " ".join(text.split())
+    return clean if len(clean) <= limit else f"{clean[: limit - 1]}…"
+
+
+def _outcome_tone(outcome: str) -> str:
+    return {"ACCEPTED": "green", "CORRECTED": "blue", "PENDING": "gray"}.get(outcome, "gray")
 
 
 def render() -> None:
-    """Render the Ticket Queue page backed by SQLite."""
+    """Render the Ticket Queue and Human Review interface."""
     service = get_ticket_service()
 
-    st.markdown(
-        """
-        <div style="margin-bottom: 1.25rem;">
-            <h2 style="margin-bottom:0.25rem;">Ticket Queue</h2>
-            <p style="color:#6B7280; margin:0;">Search routed tickets, inspect AI rationale, and manage status or department overrides.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    render_page_header(
+        "Ticket Queue",
+        "Triage flagged tickets, approve or correct AI predictions, and persist human feedback in SQLite.",
+        eyebrow="Human-in-the-Loop Operations",
     )
 
-    f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1])
-    search_q = f1.text_input("Search", placeholder="Search message text or ticket ID...")
-    cat_filter = f2.selectbox("Category", ["All"] + CATEGORIES)
-    dept_filter = f3.selectbox("Department", ["All"] + sorted(set(DEPARTMENT_MAP.values())))
-    prio_filter = f4.selectbox("Priority", ["All"] + PRIORITY_LEVELS)
-    status_filter = f5.selectbox("Status", ["All"] + TICKET_STATUSES)
+    if flash := st.session_state.pop("queue_flash", None):
+        st.success(flash)
+
+    active_view = st.session_state.get("queue_view", "All Tickets")
+    if active_view not in QUEUE_VIEWS:
+        active_view = "All Tickets"
+
+    view_cols = st.columns(len(QUEUE_VIEWS))
+    for col, view_name in zip(view_cols, QUEUE_VIEWS):
+        btn_type = "primary" if view_name == active_view else "secondary"
+        if col.button(view_name, key=f"qview_{view_name}", type=btn_type, width="stretch"):
+            st.session_state["queue_view"] = view_name
+            st.rerun()
+
+    st.write("")
+    with st.container(border=True):
+        f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1])
+        search_q = f1.text_input("Search", placeholder="Search message or ticket ID...")
+        cat_filter = f2.selectbox("Category", ["All"] + ALL_CATEGORIES)
+        dept_filter = f3.selectbox("Department", ["All"] + sorted(set(DEPARTMENT_MAP.values())))
+        prio_filter = f4.selectbox("Priority", ["All"] + PRIORITY_LEVELS)
+        status_filter = f5.selectbox("Status", ["All"] + TICKET_STATUSES)
+
+    review_status_arg = None
+    review_outcome_arg = None
+    if active_view == "Needs Review":
+        review_status_arg = "NEEDS_REVIEW"
+    elif active_view == "Reviewed":
+        review_status_arg = "REVIEWED"
+    elif active_view == "AI-Approved":
+        review_status_arg = "AUTO_APPROVED"
+    elif active_view == "Corrected":
+        review_outcome_arg = "CORRECTED"
 
     tickets = service.filter_tickets(
         search_query=search_q or None,
@@ -43,113 +91,273 @@ def render() -> None:
         department=None if dept_filter == "All" else dept_filter,
         priority=None if prio_filter == "All" else prio_filter,
         ticket_status=None if status_filter == "All" else status_filter,
+        human_review_status=review_status_arg,
+        review_outcome=review_outcome_arg,
     )
 
     if not tickets:
-        st.markdown(
-            """
+        render_html(
+            f"""
             <div class="empty-state">
-                <h4>No matching tickets</h4>
-                <p>Submit a customer message on <strong>Overview</strong> or <strong>New Ticket</strong>, or clear active filters.</p>
+                <h4>No tickets in "{html.escape(active_view)}"</h4>
+                <p>Analyze a message on <strong>Overview</strong> or <strong>New Ticket</strong>, or switch queue views/filters above.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
         return
 
     df = pd.DataFrame(tickets)
+    df["message_preview"] = df["original_message"].map(_preview_text)
+    if "final_category" not in df.columns:
+        df["final_category"] = df["predicted_category"]
+    if "review_outcome" not in df.columns:
+        df["review_outcome"] = "PENDING"
+    if "language_name" not in df.columns:
+        df["language_name"] = "English"
+
     display_cols = [
         "id",
         "ticket_status",
-        "assigned_department",
+        "language_name",
+        "message_preview",
         "predicted_category",
-        "category_model_score",
-        "sentiment",
+        "final_category",
+        "assigned_department",
         "suggested_priority",
         "human_review_status",
-        "inference_time_ms",
-        "created_at",
+        "review_outcome",
     ]
-    rename_map = {
-        "id": "ID",
-        "ticket_status": "Status",
-        "assigned_department": "Department",
-        "predicted_category": "Category",
-        "category_model_score": "Category Score",
-        "sentiment": "Sentiment",
-        "suggested_priority": "Priority",
-        "human_review_status": "Review",
-        "inference_time_ms": "Latency (ms)",
-        "created_at": "Created",
-    }
-    table_df = df[display_cols].rename(columns=rename_map)
-    table_df["Category Score"] = table_df["Category Score"].map(lambda v: f"{v:.3f}")
-    table_df["Latency (ms)"] = table_df["Latency (ms)"].map(lambda v: f"{v:.1f}")
-    st.dataframe(table_df, width="stretch", hide_index=True)
+    table_df = df[display_cols].rename(
+        columns={
+            "id": "ID",
+            "ticket_status": "Status",
+            "language_name": "Language",
+            "message_preview": "Customer Message",
+            "predicted_category": "AI Category",
+            "final_category": "Final Category",
+            "assigned_department": "Department",
+            "suggested_priority": "Priority",
+            "human_review_status": "Review",
+            "review_outcome": "Outcome",
+        }
+    )
 
-    st.write("")
-    st.markdown("#### Ticket Details & Manual Overrides")
+    st.dataframe(
+        table_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "ID": st.column_config.NumberColumn(width="small"),
+            "Status": st.column_config.TextColumn(width="small"),
+            "Customer Message": st.column_config.TextColumn(width="large"),
+            "Priority": st.column_config.TextColumn(width="small"),
+        },
+    )
+
+    st.markdown('<div class="section-kicker">Human Review & Feedback</div>', unsafe_allow_html=True)
     ticket_ids = [t["id"] for t in tickets]
     selected_id = st.selectbox(
-        "Select Ticket ID",
+        "Select Ticket to Review",
         ticket_ids,
         format_func=lambda tid: f"Ticket #{tid}",
+        label_visibility="collapsed",
     )
 
     ticket = service.get_ticket(selected_id)
     if not ticket:
         return
 
-    left, right = st.columns([1.4, 1])
+    orig_dept = ticket.get("original_department") or ticket["assigned_department"]
+    orig_prio = ticket.get("original_priority") or ticket["suggested_priority"]
+    final_cat = ticket.get("final_category") or ticket["predicted_category"]
+    outcome = ticket.get("review_outcome") or "PENDING"
+    reviewer_notes_val = ticket.get("reviewer_notes") or ""
+    reviewed_at_val = ticket.get("reviewed_at")
+
+    left, right = st.columns([1.35, 1])
     with left:
         safe_message = html.escape(ticket["original_message"])
         safe_priority_reason = html.escape(ticket["priority_reason"])
-        safe_review_note = html.escape(ticket["review_reason"] or "—")
-        safe_models = html.escape(ticket["model_ids"])
-        st.markdown(
+        safe_review_reason = html.escape(ticket.get("review_reason") or "Flagged for standard review")
+        safe_notes = html.escape(reviewer_notes_val) if reviewer_notes_val else "—"
+        status_tone = {"New": "blue", "In Progress": "amber", "Resolved": "green"}.get(
+            ticket["ticket_status"], "gray"
+        )
+        review_badge_tone = (
+            "amber"
+            if ticket["human_review_status"] == "NEEDS_REVIEW"
+            else ("blue" if ticket["human_review_status"] == "REVIEWED" else "green")
+        )
+
+        lang_name = ticket.get("language_name") or "English"
+        lang_code = ticket.get("detected_language") or "en"
+        trans_msg = ticket.get("translated_message") or ""
+        trans_model = ticket.get("translation_model_id") or ""
+        trans_html = (
+            f'<div class="saas-meta" style="margin:0.45rem 0 0.75rem 0; padding:0.55rem 0.7rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
+            f'<strong>English Translation (Agent Aid · {html.escape(trans_model)}):</strong> {html.escape(trans_msg)}</div>'
+            if trans_msg
+            else ""
+        )
+
+        render_html(
             f"""
             <div class="saas-card">
-                <div class="saas-label">Ticket #{ticket['id']} · {ticket['created_at']}</div>
-                <p style="margin:0.5rem 0 0.75rem 0; line-height:1.55;">{safe_message}</p>
-                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.75rem;">
-                    {badge_html(ticket['assigned_department'], 'blue')}
-                    {badge_html(ticket['suggested_priority'], priority_tone(ticket['suggested_priority']))}
-                    {badge_html(f"{ticket['sentiment']} ({ticket['sentiment_model_score']:.3f})", sentiment_tone(ticket['sentiment']))}
-                    {badge_html(ticket['human_review_status'], 'amber' if ticket['human_review_status'] == 'NEEDS_REVIEW' else 'green')}
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <div class="saas-label">Ticket #{ticket['id']} &middot; Created {html.escape(str(ticket['created_at']))}</div>
+                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                        {badge_html(f"{lang_name} ({lang_code})", "gray")}
+                        {badge_html(ticket['ticket_status'], status_tone)}
+                        {badge_html(ticket['human_review_status'], review_badge_tone)}
+                        {badge_html(outcome, _outcome_tone(outcome))}
+                    </div>
                 </div>
-                <div class="saas-meta"><strong>Category:</strong> {ticket['predicted_category']} (model score {ticket['category_model_score']:.3f})</div>
-                <div class="saas-meta"><strong>Priority Reason:</strong> {safe_priority_reason}</div>
-                <div class="saas-meta"><strong>Review Note:</strong> {safe_review_note}</div>
-                <div class="saas-meta"><strong>Models:</strong> <code>{safe_models}</code></div>
+                <p style="margin:0.7rem 0 0.65rem 0; line-height:1.58; color:#0F172A;">{safe_message}</p>
+                {trans_html}
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+                    {badge_html(ticket['assigned_department'], 'blue')}
+                    {badge_html(f"{ticket['suggested_priority']} Priority", priority_tone(ticket['suggested_priority']))}
+                    {badge_html(f"{ticket['sentiment']} ({ticket['sentiment_model_score']:.3f})", sentiment_tone(ticket['sentiment']))}
+                </div>
+                <div class="saas-meta"><strong>AI Prediction (Immutable):</strong> {html.escape(ticket['predicted_category'])} &middot; score <code>{ticket['category_model_score']:.3f}</code></div>
+                <div class="saas-meta"><strong>AI Suggested Routing:</strong> {html.escape(orig_dept)} &middot; {html.escape(orig_prio)} Priority ({safe_priority_reason})</div>
+                <div class="saas-meta"><strong>Human Review Reason:</strong> {safe_review_reason}</div>
+                <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.75rem 0;" />
+                <div class="saas-meta"><strong>Final Category:</strong> {html.escape(final_cat)} &middot; <strong>Final Dept:</strong> {html.escape(ticket['assigned_department'])} &middot; <strong>Final Priority:</strong> {html.escape(ticket['suggested_priority'])}</div>
+                <div class="saas-meta"><strong>Reviewer Notes:</strong> {safe_notes}</div>
+                <div class="saas-meta"><strong>Reviewed At:</strong> {html.escape(str(reviewed_at_val)) if reviewed_at_val else 'Not reviewed yet'}</div>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
 
         alt_scores = json.loads(ticket.get("alternative_scores_json") or "[]")
         if alt_scores:
-            with st.expander("Alternative Category Scores"):
+            with st.expander("Expand alternative AI category scores"):
                 for item in alt_scores:
-                    st.write(f"- **{item['category']}**: {item['model_score']:.3f}")
+                    st.write(f"- **{item['category']}**: `{item['model_score']:.3f}`")
 
     with right:
         with st.container(border=True):
-            st.markdown("**Manage Ticket**")
+            st.markdown("**Review & Override Controls**")
             dept_options = sorted(set(DEPARTMENT_MAP.values()))
-            cur_status = ticket["ticket_status"] if ticket["ticket_status"] in TICKET_STATUSES else TICKET_STATUSES[0]
-            cur_dept = ticket["assigned_department"] if ticket["assigned_department"] in dept_options else dept_options[0]
-            cur_prio = ticket["suggested_priority"] if ticket["suggested_priority"] in PRIORITY_LEVELS else PRIORITY_LEVELS[1]
-            cur_rev = ticket["human_review_status"] if ticket["human_review_status"] in HUMAN_REVIEW_STATUSES else HUMAN_REVIEW_STATUSES[0]
+            cat_options = ALL_CATEGORIES
 
-            new_status = st.selectbox("Ticket Status", TICKET_STATUSES, index=TICKET_STATUSES.index(cur_status))
-            new_dept = st.selectbox("Department Override", dept_options, index=dept_options.index(cur_dept))
-            new_prio = st.selectbox("Priority Override", PRIORITY_LEVELS, index=PRIORITY_LEVELS.index(cur_prio))
-            new_rev = st.selectbox("Human Review Status", HUMAN_REVIEW_STATUSES, index=HUMAN_REVIEW_STATUSES.index(cur_rev))
+            cur_cat = final_cat if final_cat in cat_options else cat_options[0]
+            cur_dept = (
+                ticket["assigned_department"]
+                if ticket["assigned_department"] in dept_options
+                else dept_options[0]
+            )
+            cur_prio = (
+                ticket["suggested_priority"]
+                if ticket["suggested_priority"] in PRIORITY_LEVELS
+                else PRIORITY_LEVELS[1]
+            )
+            cur_status = (
+                ticket["ticket_status"]
+                if ticket["ticket_status"] in TICKET_STATUSES
+                else TICKET_STATUSES[0]
+            )
 
-            if st.button("Save Changes", type="primary", width="stretch"):
-                service.update_ticket_status(ticket["id"], new_status)
-                service.update_department(ticket["id"], new_dept)
-                service.update_priority(ticket["id"], new_prio)
-                service.update_human_review_status(ticket["id"], new_rev)
-                st.success(f"Updated Ticket #{ticket['id']}.")
+            notes_input = st.text_area(
+                "Reviewer Notes",
+                value=reviewer_notes_val,
+                key=f"rev_notes_{ticket['id']}",
+                height=80,
+                placeholder="Explain approval or correction for future evaluation...",
+            )
+
+            if st.button(
+                "Approve AI Classification",
+                key=f"approve_ai_{ticket['id']}",
+                type="secondary",
+                width="stretch",
+            ):
+                service.submit_human_review(
+                    ticket_id=ticket["id"],
+                    reviewer_notes=notes_input,
+                    approve_ai=True,
+                )
+                st.session_state["queue_flash"] = (
+                    f"Approved AI prediction for Ticket #{ticket['id']}."
+                )
                 st.rerun()
+
+            st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
+
+            new_cat = st.selectbox(
+                "Final Category",
+                cat_options,
+                index=cat_options.index(cur_cat),
+                key=f"rev_cat_{ticket['id']}",
+            )
+            new_dept = st.selectbox(
+                "Final Department",
+                dept_options,
+                index=dept_options.index(cur_dept),
+                key=f"rev_dept_{ticket['id']}",
+            )
+            new_prio = st.selectbox(
+                "Updated Priority",
+                PRIORITY_LEVELS,
+                index=PRIORITY_LEVELS.index(cur_prio),
+                key=f"rev_prio_{ticket['id']}",
+            )
+            new_status = st.selectbox(
+                "Ticket Status",
+                TICKET_STATUSES,
+                index=TICKET_STATUSES.index(cur_status),
+                key=f"rev_status_{ticket['id']}",
+            )
+
+            if st.button(
+                "Save Review & Mark Reviewed",
+                key=f"save_review_{ticket['id']}",
+                type="primary",
+                width="stretch",
+            ):
+                updated = service.submit_human_review(
+                    ticket_id=ticket["id"],
+                    final_category=new_cat,
+                    final_department=new_dept,
+                    final_priority=new_prio,
+                    ticket_status=new_status,
+                    reviewer_notes=notes_input,
+                    approve_ai=False,
+                )
+                st.session_state["queue_flash"] = (
+                    f"Ticket #{ticket['id']} marked REVIEWED ({updated['review_outcome']})."
+                )
+                st.rerun()
+
+    # --- Semantic Duplicate Detection Panel for Selected Ticket ---
+    st.write("")
+    c_sim_ctrl1, c_sim_ctrl2 = st.columns([2, 1])
+    q_threshold = c_sim_ctrl1.slider(
+        "Similarity threshold for duplicate check",
+        min_value=0.30,
+        max_value=0.95,
+        value=SIMILARITY_THRESHOLD,
+        step=0.05,
+        key=f"queue_sim_thresh_{ticket['id']}",
+    )
+    stale_count = service.count_stale_embeddings()
+    if stale_count > 0:
+        if c_sim_ctrl2.button(
+            f"Generate/Refresh Embeddings ({stale_count})",
+            key="queue_regen_emb",
+            width="stretch",
+        ):
+            with st.spinner("Updating ticket embeddings..."):
+                service.ensure_all_embeddings()
+            st.session_state["queue_flash"] = f"Updated embeddings for {stale_count} ticket(s)."
+            st.rerun()
+
+    similar = service.find_similar_tickets(ticket["id"], similarity_threshold=q_threshold)
+    render_similar_tickets_panel(
+        similar_tickets=similar,
+        threshold=q_threshold,
+        key_prefix="queue",
+        service=service,
+        current_ticket=ticket,
+    )

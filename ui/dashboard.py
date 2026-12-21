@@ -1,15 +1,26 @@
-"""Overview page: FreeAI-inspired hero, prominent input, interactive pipeline, and live stats."""
+"""Overview page: centerpiece AI prompt composer, connected pipeline, and HITL analytics."""
 
+import pandas as pd
 import streamlit as st
 
-from ui.components import get_ticket_service, render_analysis_result, render_pipeline_flow
+from ui.components import (
+    get_ticket_service,
+    render_analysis_result,
+    render_html,
+    render_metric_strip,
+    render_pipeline_flow,
+)
 
 SAMPLE_MESSAGES = [
-    ("Billing (Double Charge)", "I was charged twice on my monthly invoice and need a refund for the duplicate charge."),
-    ("Shipping Delay", "My order has been stuck in transit for 7 days with no tracking movement."),
-    ("Technical Error", "The export feature fails with a 500 error every time I download my CSV report."),
-    ("Account Lockout", "I am locked out of my account and password reset emails never arrive."),
+    ("EN · Double charge", "My payment was deducted twice for the same order."),
+    ("HI · Billing (Hindi)", "मेरे ऑर्डर के लिए पैसे दो बार काट लिए गए हैं, कृपया जांच करें।"),
+    ("MR · Delivery (Marathi)", "डिलिव्हरीची तारीख निघून गेली तरी माझे पार्सल अजून आलेले नाही."),
+    ("EN · Login crash", "The application crashes whenever I try to log into my account."),
 ]
+
+
+def _set_overview_sample(sample_text: str) -> None:
+    st.session_state["overview_message"] = sample_text
 
 
 def _clear_overview_input() -> None:
@@ -17,82 +28,212 @@ def _clear_overview_input() -> None:
     st.session_state.pop("overview_last_result", None)
 
 
+def _jump_to_queue(queue_view: str) -> None:
+    st.session_state["queue_view"] = queue_view
+    st.session_state["active_page"] = "Ticket Queue"
+
+
 def render() -> None:
-    """Render the Swapdel Overview landing experience."""
+    """Render the Swapdel Overview homepage with HITL queue and feedback analytics."""
     service = get_ticket_service()
 
-    st.markdown(
+    render_html(
         """
         <div class="swapdel-hero">
+            <div class="hero-eyebrow">AI Ticket Triage &middot; English &middot; Hindi &middot; Marathi</div>
             <h1>Where should this customer go?</h1>
-            <p>Let AI analyze customer messages, understand their issues and route tickets to the right team.</p>
+            <p>Let AI understand customer issues, analyze sentiment and intelligently route support tickets to the right team.</p>
         </div>
-        """,
-        unsafe_allow_html=True,
+        """
     )
 
-    with st.container(border=True):
-        top_l, top_r = st.columns([3, 1])
-        top_l.markdown("**Customer Message**")
-        top_r.markdown(
-            '<div style="text-align:right;"><span class="pill pill-blue">Auto-Routing Enabled</span></div>',
-            unsafe_allow_html=True,
+    with st.container(key="overview_composer"):
+        render_html(
+            """
+            <div class="composer-header">
+                <span class="composer-label">Customer Message</span>
+                <span class="pill pill-blue">Auto-Routing Active</span>
+            </div>
+            """
         )
 
         message = st.text_area(
             "Customer Message",
             key="overview_message",
-            height=130,
-            placeholder="Paste a customer complaint or inquiry to analyze category, sentiment, priority, and department...",
+            height=125,
+            placeholder="Describe a customer issue, complaint, or question to route it to the right support team...",
             label_visibility="collapsed",
         )
 
-        act_col1, act_col2, _ = st.columns([1.4, 0.9, 3.7])
-        analyze_clicked = act_col1.button("Analyze Ticket", type="primary", width="stretch")
-        act_col2.button("Clear", type="secondary", on_click=_clear_overview_input, width="stretch")
+        st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        st.caption("Sample test messages (not saved to database unless you click Analyze Ticket):")
-        ex_cols = st.columns(len(SAMPLE_MESSAGES))
-        for idx, (col, (label, sample_text)) in enumerate(zip(ex_cols, SAMPLE_MESSAGES)):
-            if col.button(label, key=f"ov_sample_{idx}", width="stretch"):
-                st.session_state["overview_message"] = sample_text
-                st.rerun()
+        left_act, right_clear, right_submit = st.columns([3.3, 0.85, 1.45])
+        with left_act:
+            with st.container(key="sample_chips"):
+                chip_cols = st.columns(len(SAMPLE_MESSAGES))
+                for idx, (col, (chip_label, sample_text)) in enumerate(
+                    zip(chip_cols, SAMPLE_MESSAGES)
+                ):
+                    col.button(
+                        chip_label,
+                        key=f"ov_sample_{idx}",
+                        on_click=_set_overview_sample,
+                        args=(sample_text,),
+                        width="stretch",
+                    )
+
+        right_clear.button(
+            "Clear",
+            type="secondary",
+            on_click=_clear_overview_input,
+            width="stretch",
+        )
+        analyze_clicked = right_submit.button(
+            "Analyze Ticket →",
+            type="primary",
+            width="stretch",
+        )
+        translate_opt = st.checkbox(
+            "Generate optional English translation for Hindi/Marathi tickets (preserves original text)",
+            value=False,
+            key="overview_translate_opt",
+        )
+        st.caption("Example pills prefill sample text for testing without saving until you click Analyze Ticket.")
 
     if analyze_clicked:
         try:
-            with st.status("Running Swapdel AI routing pipeline...", expanded=True) as status:
-                st.write("1. Validating customer input & preparing AI Model Router...")
-                st.write("2. Executing DeBERTa zero-shot classification & DistilBERT sentiment...")
-                res = service.create_ticket(message)
-                st.write("3. Applying business rules and persisting ticket to SQLite...")
+            with st.status("Running Swapdel multilingual routing pipeline...", expanded=True) as status:
+                st.write("1. Detecting language & selecting appropriate AI models...")
+                st.write("2. Running classification & sentiment analysis...")
+                res = service.create_ticket(message, translate_to_english=translate_opt)
+                st.write("3. Applying business rules and saving to SQLite...")
                 status.update(
-                    label=f"Ticket #{res['ticket_id']} routed to {res['analysis'].assigned_department}",
+                    label=f"Ticket #{res['ticket_id']} ({res['analysis'].language_name}) routed to {res['analysis'].assigned_department}",
                     state="complete",
                     expanded=False,
                 )
             st.session_state["overview_last_result"] = res
         except ValueError as exc:
-            st.error(str(exc))
+            st.warning(str(exc))
         except Exception as exc:
             st.error(f"Model execution failed: {exc}")
 
     last_res = st.session_state.get("overview_last_result")
     if last_res:
-        st.write("")
         render_analysis_result(last_res["ticket_id"], last_res["analysis"])
 
-    st.write("")
-    st.markdown("#### Processing Pipeline")
+    st.markdown('<div class="section-kicker">Processing Pipeline</div>', unsafe_allow_html=True)
     render_pipeline_flow(last_res["analysis"] if last_res else None)
 
-    st.write("")
-    st.markdown("#### Live Workspace Snapshot")
-    stats = service.get_overview_stats()
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Saved Tickets", stats["total_tickets"])
-    c2.metric("Needs Human Review", stats["needs_review_count"])
-    c3.metric(
-        "Avg. Inference Latency",
-        f"{stats['avg_inference_ms']:.1f} ms" if stats["avg_inference_ms"] is not None else "No runs yet",
+    st.markdown('<div class="section-kicker">Human Review Queue & Workspace Snapshot</div>', unsafe_allow_html=True)
+    analytics = service.get_review_analytics()
+    render_metric_strip(
+        [
+            {
+                "label": "Needs Review",
+                "value": str(analytics["needs_review_count"]),
+                "meta": "Uncertain predictions queued",
+            },
+            {
+                "label": "AI-Approved",
+                "value": str(analytics["auto_approved_count"]),
+                "meta": "Passed score thresholds",
+            },
+            {
+                "label": "Reviewed",
+                "value": str(analytics["reviewed_count"]),
+                "meta": f"{analytics['accepted_count']} accepted · {analytics['corrected_count']} corrected",
+            },
+            {
+                "label": "Total Tickets",
+                "value": str(analytics["total_tickets"]),
+                "meta": "Persisted in SQLite",
+            },
+        ]
     )
-    c4.metric("Top Department", stats["top_department"] or "No tickets yet")
+
+    q_col1, q_col2, _ = st.columns([1.4, 1.4, 3.2])
+    q_col1.button(
+        "Open Needs Review Queue →",
+        key="ov_open_needs_review",
+        type="secondary",
+        on_click=_jump_to_queue,
+        args=("Needs Review",),
+        width="stretch",
+    )
+    q_col2.button(
+        "Inspect Corrected Tickets →",
+        key="ov_open_corrected",
+        type="secondary",
+        on_click=_jump_to_queue,
+        args=("Corrected",),
+        width="stretch",
+    )
+
+    st.markdown('<div class="section-kicker">Feedback & Evaluation Analytics</div>', unsafe_allow_html=True)
+    if analytics["total_tickets"] == 0:
+        render_html(
+            """
+            <div class="empty-state">
+                <h4>No ticket or review feedback data yet</h4>
+                <p>Analyze a message above and review tickets in <strong>Ticket Queue</strong> to populate acceptance rates and category correction telemetry.</p>
+            </div>
+            """
+        )
+        return
+
+    acc_pct_str = (
+        f"{analytics['accepted_pct']:.1f}%"
+        if analytics["accepted_pct"] is not None
+        else "No reviews yet"
+    )
+    corr_pct_str = (
+        f"{analytics['corrected_pct']:.1f}%"
+        if analytics["corrected_pct"] is not None
+        else "No reviews yet"
+    )
+    conf_acc_str = (
+        f"{analytics['avg_conf_accepted']:.3f}"
+        if analytics["avg_conf_accepted"] is not None
+        else "—"
+    )
+    conf_corr_str = (
+        f"{analytics['avg_conf_corrected']:.3f}"
+        if analytics["avg_conf_corrected"] is not None
+        else "—"
+    )
+
+    col_l, col_r = st.columns(2)
+    with col_l:
+        render_html(
+            f"""
+            <div class="saas-card">
+                <div class="saas-label">Human Feedback Summary</div>
+                <div class="saas-value">{acc_pct_str} Accepted &middot; {corr_pct_str} Corrected</div>
+                <div class="saas-meta">Avg. AI score (Accepted predictions): <strong>{conf_acc_str}</strong></div>
+                <div class="saas-meta">Avg. AI score (Corrected predictions): <strong>{conf_corr_str}</strong></div>
+                <div class="saas-meta" style="margin-top:0.65rem;">
+                    Corrections are logged in SQLite (<code>ticket_feedback</code>) strictly as evaluation data for future improvements—models are never retrained automatically.
+                </div>
+            </div>
+            """
+        )
+
+    with col_r:
+        with st.container(border=True):
+            st.markdown("**Departments & Most Corrected Categories**")
+            if analytics["top_departments"]:
+                st.caption("Ticket volume by final assigned department")
+                dept_df = pd.DataFrame(analytics["top_departments"]).rename(
+                    columns={"department": "Department", "tickets": "Tickets"}
+                )
+                st.dataframe(dept_df, width="stretch", hide_index=True)
+
+            if analytics["most_corrected_categories"]:
+                st.caption("Most frequently corrected original AI categories")
+                corr_df = pd.DataFrame(analytics["most_corrected_categories"]).rename(
+                    columns={"category": "Original AI Category", "corrections": "Corrections"}
+                )
+                st.dataframe(corr_df, width="stretch", hide_index=True)
+            else:
+                st.caption("No category corrections recorded yet.")

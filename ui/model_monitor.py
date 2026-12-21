@@ -1,35 +1,48 @@
-"""Model Monitor page: actual inference telemetry, latency, success/failure counts, and history."""
+"""Model Monitor page: actual inference telemetry, latency breakdown, and execution logs."""
 
 import pandas as pd
 import streamlit as st
 
-from ui.components import get_ticket_service
+from config.settings import (
+    CLASSIFIER_MODEL_ID,
+    EMBEDDING_MODEL_ID,
+    MULTILINGUAL_CLASSIFIER_MODEL_ID,
+    MULTILINGUAL_EMBEDDING_MODEL_ID,
+    SENTIMENT_MODEL_ID,
+    TRANSLATION_MODEL_ID,
+)
+from ui.components import get_ticket_service, render_html, render_metric_strip, render_page_header
+
+MODEL_SHORT_LABELS = {
+    CLASSIFIER_MODEL_ID: "DeBERTa Zero-Shot (EN)",
+    SENTIMENT_MODEL_ID: "CardiffNLP RoBERTa (EN)",
+    EMBEDDING_MODEL_ID: "MiniLM-L6-v2 Embeddings (EN)",
+    MULTILINGUAL_CLASSIFIER_MODEL_ID: "mDeBERTa-v3 Multilingual (HI/MR)",
+    MULTILINGUAL_EMBEDDING_MODEL_ID: "Multilingual MiniLM-L12 (EN/HI/MR)",
+    TRANSLATION_MODEL_ID: "OPUS-MT Multilingual → EN",
+    "distilbert/distilbert-base-uncased-finetuned-sst-2-english": "DistilBERT SST-2 (Baseline)",
+}
 
 
 def render() -> None:
-    """Render the Model Monitor dashboard from actual SQLite inference_events logs."""
+    """Render the Model Monitor page from real SQLite inference_events logs."""
     service = get_ticket_service()
 
-    st.markdown(
-        """
-        <div style="margin-bottom: 1.25rem;">
-            <h2 style="margin-bottom:0.25rem;">Model Monitor</h2>
-            <p style="color:#6B7280; margin:0;">Live inference telemetry, model loading times, and execution history from SQLite logs.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    render_page_header(
+        "Model Monitor",
+        "Real-time inference telemetry, model initialization times, and execution history from SQLite.",
+        eyebrow="Observability",
     )
 
     events = service.list_inference_events()
     if not events:
-        st.markdown(
+        render_html(
             """
             <div class="empty-state">
                 <h4>No inference logs recorded yet</h4>
-                <p>Analyze a customer ticket on <strong>Overview</strong> or <strong>New Ticket</strong> to populate real latency and execution metrics.</p>
+                <p>Analyze a customer ticket on <strong>Overview</strong> or <strong>New Ticket</strong> to populate real latency and execution telemetry.</p>
             </div>
-            """,
-            unsafe_allow_html=True,
+            """
         )
         return
 
@@ -41,19 +54,39 @@ def render() -> None:
     total_failed = len(failed_df)
     avg_inf = f"{success_df['inference_time_ms'].mean():.1f} ms" if total_success else "—"
     non_zero_loads = success_df[success_df["model_loading_time_ms"] > 0]["model_loading_time_ms"]
-    avg_load = f"{non_zero_loads.mean():.1f} ms" if not non_zero_loads.empty else "0.0 ms (Cached)"
+    avg_load = (
+        f"{non_zero_loads.mean():.1f} ms" if not non_zero_loads.empty else "0.0 ms (Cached)"
+    )
 
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Successful Inferences", total_success)
-    c2.metric("Failed Inferences", total_failed)
-    c3.metric("Avg. Inference Latency", avg_inf)
-    c4.metric("Avg. Model Load Time", avg_load)
+    render_metric_strip(
+        [
+            {
+                "label": "Successful Requests",
+                "value": str(total_success),
+                "meta": "Completed model calls",
+            },
+            {
+                "label": "Failed Requests",
+                "value": str(total_failed),
+                "meta": "Logged runtime/hub errors",
+            },
+            {
+                "label": "Avg. Inference Latency",
+                "value": avg_inf,
+                "meta": "Across successful calls",
+            },
+            {
+                "label": "Avg. Model Load Time",
+                "value": avg_load,
+                "meta": "Cold-start initialization",
+            },
+        ]
+    )
 
     if not success_df.empty:
-        st.write("")
-        col_l, col_r = st.columns(2)
+        col_l, col_r = st.columns([1.2, 1])
         with col_l:
-            st.markdown("##### Individual Model Performance")
+            st.markdown('<div class="section-kicker">Individual Model Performance</div>', unsafe_allow_html=True)
             perf = (
                 success_df.groupby("model_id", as_index=False)
                 .agg(
@@ -63,30 +96,60 @@ def render() -> None:
                     avg_load_ms=("model_loading_time_ms", "mean"),
                 )
             )
+            perf["model"] = perf["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
             perf["avg_latency_ms"] = perf["avg_latency_ms"].round(1)
             perf["max_latency_ms"] = perf["max_latency_ms"].round(1)
             perf["avg_load_ms"] = perf["avg_load_ms"].round(1)
-            st.dataframe(perf, width="stretch", hide_index=True)
+            perf_view = perf[
+                ["model", "requests", "avg_latency_ms", "max_latency_ms", "avg_load_ms"]
+            ].rename(
+                columns={
+                    "model": "Model",
+                    "requests": "Requests",
+                    "avg_latency_ms": "Avg Latency (ms)",
+                    "max_latency_ms": "Max Latency (ms)",
+                    "avg_load_ms": "Avg Load (ms)",
+                }
+            )
+            st.dataframe(perf_view, width="stretch", hide_index=True)
 
         with col_r:
-            st.markdown("##### Average Latency by Model (ms)")
-            chart_df = success_df.groupby("model_id")["inference_time_ms"].mean()
+            st.markdown('<div class="section-kicker">Average Inference Latency (ms)</div>', unsafe_allow_html=True)
+            chart_df = (
+                success_df.assign(
+                    model=success_df["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
+                )
+                .groupby("model")["inference_time_ms"]
+                .mean()
+            )
             st.bar_chart(chart_df)
 
-    st.write("")
-    st.markdown("##### Model Execution History")
-    hist_cols = [
-        "id",
-        "ticket_id",
-        "model_id",
-        "task",
-        "status",
-        "inference_time_ms",
-        "model_loading_time_ms",
-        "error_message",
-        "created_at",
-    ]
-    hist_df = df[hist_cols].copy()
-    hist_df["inference_time_ms"] = hist_df["inference_time_ms"].round(1)
-    hist_df["model_loading_time_ms"] = hist_df["model_loading_time_ms"].round(1)
+    st.markdown('<div class="section-kicker">Execution History</div>', unsafe_allow_html=True)
+    hist_df = df[
+        [
+            "id",
+            "ticket_id",
+            "model_id",
+            "task",
+            "status",
+            "inference_time_ms",
+            "model_loading_time_ms",
+            "error_message",
+            "created_at",
+        ]
+    ].rename(
+        columns={
+            "id": "Event ID",
+            "ticket_id": "Ticket ID",
+            "model_id": "Model ID",
+            "task": "Task",
+            "status": "Status",
+            "inference_time_ms": "Inference (ms)",
+            "model_loading_time_ms": "Load (ms)",
+            "error_message": "Error",
+            "created_at": "Timestamp",
+        }
+    )
+    hist_df["Inference (ms)"] = hist_df["Inference (ms)"].round(1)
+    hist_df["Load (ms)"] = hist_df["Load (ms)"].round(1)
     st.dataframe(hist_df, width="stretch", hide_index=True)

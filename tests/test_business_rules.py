@@ -44,3 +44,22 @@ def test_confidence_thresholds_flag_human_review():
 
     status3, _ = evaluate_human_review([("Technical Issue", 0.85), ("Account/Login", 0.15)])
     assert status3 == "AUTO_APPROVED"
+
+    status4, reason4 = evaluate_human_review(
+        [("Billing/Payment", 0.25), ("General Inquiry", 0.20)],
+        predicted_category="Other/Uncertain",
+    )
+    assert status4 == "NEEDS_REVIEW"
+    assert "Other/Uncertain" in reason4
+
+
+def test_other_uncertain_maps_to_general_support_and_review():
+    res = evaluate_business_rules(
+        message="Just testing if anyone is around today.",
+        ranked_scores=[("General Inquiry", 0.28), ("Technical Issue", 0.22)],
+        sentiment="NEUTRAL",
+        sentiment_score=0.80,
+        predicted_category="Other/Uncertain",
+    )
+    assert res.department == "General Support"
+    assert res.human_review_status == "NEEDS_REVIEW"
