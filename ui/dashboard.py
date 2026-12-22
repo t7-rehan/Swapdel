@@ -6,6 +6,7 @@ import streamlit as st
 from ui.components import (
     get_ticket_service,
     render_analysis_result,
+    render_audit_timeline_panel,
     render_html,
     render_metric_strip,
     render_pipeline_flow,
@@ -93,11 +94,19 @@ def render() -> None:
             type="primary",
             width="stretch",
         )
-        translate_opt = st.checkbox(
+        ov_opt1, ov_opt2 = st.columns([2.2, 1.1])
+        translate_opt = ov_opt1.checkbox(
             "Generate optional English translation for Hindi/Marathi tickets (preserves original text)",
             value=False,
             key="overview_translate_opt",
         )
+        lang_choice = ov_opt2.selectbox(
+            "Language",
+            ["Auto-Detect", "en (English)", "hi (Hindi)", "mr (Marathi)"],
+            index=0,
+            key="overview_lang_override",
+        )
+        lang_override = None if lang_choice == "Auto-Detect" else lang_choice.split(" ")[0]
         st.caption("Example pills prefill sample text for testing without saving until you click Analyze Ticket.")
 
     if analyze_clicked:
@@ -105,7 +114,11 @@ def render() -> None:
             with st.status("Running Swapdel multilingual routing pipeline...", expanded=True) as status:
                 st.write("1. Detecting language & selecting appropriate AI models...")
                 st.write("2. Running classification & sentiment analysis...")
-                res = service.create_ticket(message, translate_to_english=translate_opt)
+                res = service.create_ticket(
+                    message,
+                    translate_to_english=translate_opt,
+                    language_override=lang_override,
+                )
                 st.write("3. Applying business rules and saving to SQLite...")
                 status.update(
                     label=f"Ticket #{res['ticket_id']} ({res['analysis'].language_name}) routed to {res['analysis'].assigned_department}",
@@ -122,6 +135,11 @@ def render() -> None:
     if last_res:
         render_analysis_result(
             last_res["ticket_id"], last_res["analysis"], sla_info=last_res.get("sla")
+        )
+        render_audit_timeline_panel(
+            service.get_ticket_audit_trail(last_res["ticket_id"]),
+            ticket_id=last_res["ticket_id"],
+            expanded=False,
         )
 
     st.markdown('<div class="section-kicker">Processing Pipeline</div>', unsafe_allow_html=True)

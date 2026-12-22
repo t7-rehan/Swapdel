@@ -6,6 +6,7 @@ from config.settings import CLASSIFIER_MODEL_ID, SENTIMENT_MODEL_ID, SIMILARITY_
 from ui.components import (
     get_ticket_service,
     render_analysis_result,
+    render_audit_timeline_panel,
     render_html,
     render_kb_solutions_panel,
     render_page_header,
@@ -49,7 +50,7 @@ def render() -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        col_thresh, col_tr, col_reset, col_submit = st.columns([2.1, 1.7, 0.85, 1.35])
+        col_thresh, col_lang, col_tr, col_reset, col_submit = st.columns([1.8, 1.2, 1.4, 0.8, 1.25])
         sim_threshold = col_thresh.slider(
             "Duplicate similarity threshold",
             min_value=0.30,
@@ -58,6 +59,13 @@ def render() -> None:
             step=0.05,
             key="new_ticket_sim_threshold",
         )
+        nt_lang_choice = col_lang.selectbox(
+            "Language",
+            ["Auto-Detect", "en (English)", "hi (Hindi)", "mr (Marathi)"],
+            index=0,
+            key="new_ticket_lang_override",
+        )
+        nt_lang_override = None if nt_lang_choice == "Auto-Detect" else nt_lang_choice.split(" ")[0]
         translate_opt = col_tr.checkbox(
             "Translate HI/MR → EN",
             value=True,
@@ -76,6 +84,7 @@ def render() -> None:
                     message,
                     similarity_threshold=sim_threshold,
                     translate_to_english=translate_opt,
+                    language_override=nt_lang_override,
                 )
                 st.write(
                     f"• Detected {result['analysis'].language_name} · Generated embedding & checked top-5 similar tickets"
@@ -97,6 +106,11 @@ def render() -> None:
     if last_res:
         render_analysis_result(
             last_res["ticket_id"], last_res["analysis"], sla_info=last_res.get("sla")
+        )
+        render_audit_timeline_panel(
+            service.get_ticket_audit_trail(last_res["ticket_id"]),
+            ticket_id=last_res["ticket_id"],
+            expanded=False,
         )
         kb_sol = last_res.get("kb_solutions")
         if kb_sol is not None:

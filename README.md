@@ -15,14 +15,16 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 ## Key Features
 
 - **Dual-Model + Embedding Orchestration:** Combines zero-shot classification (`MoritzLaurer/deberta-v3-xsmall-zeroshot-v1.1-all-33` with descriptive intent hypotheses + `Other/Uncertain` fallback), 3-class sentiment analysis (`cardiffnlp/twitter-roberta-base-sentiment-latest`), and semantic duplicate detection (`sentence-transformers/all-MiniLM-L6-v2` 384-d cosine similarity).
-- **Centralized `ModelManager`:** Lazy model initialization, `@st.cache_resource` persistence across Streamlit reruns, CPU default execution, optional CUDA support with automatic CPU fallback, and separate load/inference latency tracking.
-- **Business Rules Engine:** Maps categories to support departments, computes `High` / `Medium` / `Low` priority from urgency indicators and issue context (negative sentiment alone never forces `High` priority), and flags uncertain classifications (`NEEDS_REVIEW`) when top-1 score or top-2 margin falls below configurable thresholds.
+- **Centralized `ModelManager` (`core/model_manager.py`):** Per-model thread locking to prevent duplicate concurrent initialization, bounded inference semaphore concurrency control (`MAX_CONCURRENT_INFERENCES = 2`), lazy initialization, resource checks for experimental Model Lab checkpoints (`1500 MB` limit, `600 MB` warning), memory-reclaiming unload (`gc.collect()`), CPU default execution, and CUDA OOM fallback.
+- **Business Rules Engine:** Maps categories to support departments and flags uncertain classifications (`NEEDS_REVIEW`) when top-1 score or top-2 margin falls below configurable thresholds.
 - **SLA & Urgency Intelligence (`core/business_rules.py`, `core/sla.py`):** Evaluates 8 deterministic urgency dimensions (`Service downtime`, `Data loss`, `Account compromise`, `Repeated transaction failures`, `Business impact`, `Payment failures`, `Delivery delays`, `Explicit customer urgency`) across `Critical`, `High`, `Medium`, and `Low` levels—strictly independent of sentiment—returning extracted evidence, rule vs. model basis, and human-review requirements. Tracks creation timestamps, configurable demonstration SLA targets (`Critical`: `1h`, `High`: `4h`, `Medium`: `24h`, `Low`: `72h`), deadlines, remaining time, escalation status, awaiting-response counts, and department-wise SLA performance.
-- **SQLite Persistence & Telemetry:** Stores tickets, manual overrides, and per-model `SUCCESS`/`FAILED` inference events using Python's built-in `sqlite3`.
-- **Multilingual Support (`en`, `hi`, `mr`):** Automatic language detection ([core/language_detector.py](core/language_detector.py)), language-aware model selection (`DeBERTa` + `CardiffNLP RoBERTa` + `all-MiniLM-L6-v2` for English; `mDeBERTa-v3-base-mnli-xnli` + `paraphrase-multilingual-MiniLM-L12-v2` for Hindi & Marathi), optional English translation (`Helsinki-NLP/opus-mt-mul-en`) preserving original messages, and explicit rejection of unsupported languages.
-- **Knowledge Base Intelligence (`core/knowledge_base.py`, `ui/knowledge_base_page.py`):** Authorized upload of `.txt`, `.md`, and `.csv` FAQ documents, section/paragraph chunking, `all-MiniLM-L6-v2` embedding caching, top-3 cosine similarity solution retrieval (`KB_MIN_SIMILARITY_THRESHOLD = 0.25`, `KB_RELIABLE_THRESHOLD = 0.35`), re-indexing/deletion, and strictly grounded draft responses with source citations and insufficient-information flags (never auto-sent).
-- **Minimalist AI SaaS UI (7 Pages):** `Overview`, `New Ticket`, `Ticket Queue` (with HITL review & KB suggestions), `Knowledge Base`, `Model Registry`, `Model Monitor`, and `Model Lab`.
-- **Model Lab Benchmarking (`core/model_lab.py`, `ui/model_lab.py`):** Side-by-side comparison of compatible Hugging Face models on held-out test sets (`evaluation/lab_dataset.py`), measuring cold-start load, cold 1st inference, warm avg/p95 latency, model weights memory, Accuracy, Precision, Recall, Macro F1, confusion matrices, and CSV export—isolated from production models.
+- **SQLite Persistence & Telemetry:** Stores tickets, DB-level `LIMIT`/`OFFSET` paginated listings, manual overrides, and per-model `SUCCESS`/`FAILED` inference events using Python's built-in `sqlite3`.
+- **Multilingual Support (`en`, `hi`, `mr`):** Script and lexical detection ([core/language_detector.py](core/language_detector.py)) covering English, Devanagari Hindi/Marathi, Romanized Hindi/Marathi, and mixed/code-switched inputs, requesting manual language selection instead of defaulting ambiguous Latin text blindly to English; routes `hi`/`mr` to `mDeBERTa-v3-base-mnli-xnli` + `paraphrase-multilingual-MiniLM-L12-v2`, offers optional English translation (`Helsinki-NLP/opus-mt-mul-en`) preserving original messages, and blocks unsupported scripts.
+- **Knowledge Base Intelligence (`core/knowledge_base.py`, `ui/knowledge_base_page.py`, `core/auth.py`):** Environment-backed KB admin authentication (`SWAPDEL_KB_ADMIN_KEY`, failing closed in hosted/public deployments while clearly marking unconfigured local sessions as unauthenticated local-only mode), `.txt`/`.md`/`.csv` upload, chunking, `all-MiniLM-L6-v2` embedding caching, top-3 retrieval, and strictly grounded drafts with source citations and insufficiency flags (never auto-sent).
+- **Bulk CSV Processing & Background Job Queue (`core/bulk_processor.py`, `core/bulk_jobs.py`, `ui/bulk_upload.py`):** Streaming UTF-8 CSV validation (up to `10 MB` / `2,000` rows), non-blocking `ThreadPoolExecutor` background job queue (`BULK_JOB_MAX_WORKERS = 2`) with unique job IDs and SQLite state (`Queued`, `Running`, `Completed`, `Failed`, `Cancelled`), cached model reuse + bounded inference concurrency across jobs, cooperative cancellation, row-level failure isolation, failed-row retries without duplicate processing (`source_row_hash`), live progress/latency tracking, distributions, and downloadable CSV results.
+- **REST API & Webhook Integration (`api/`, `core/webhooks.py`):** FastAPI service sharing the exact same `TicketService`, `ModelManager`, `business_rules`, and SQLite store—exposing `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{ticket_id}`, `PATCH /api/tickets/{ticket_id}`, `GET /api/models`, and `GET /api/health` behind environment-variable API key auth (`SWAPDEL_API_KEY` / `SWAPDEL_API_KEYS`), request-size guards, sliding-window rate limiting, OpenAPI docs (`/docs`), and HMAC-signed outgoing webhooks (`ticket.created`, `ticket.high_priority`, `ticket.needs_review`, `ticket.status_changed`) with bounded retries and SQLite delivery logs.
+- **Human-in-the-Loop, AI Explainability & Append-Only Audit Trail (`core/explainability.py`, `database/sqlite_store.py`, `ui/ticket_queue.py`):** Captures model-native leave-one-span-out occlusion supporting text, alternative categories, uncalibrated confidence margins, and human-review gate explanations without fabricating heuristic claims; persists an append-only SQLite audit log (`ticket_audit_events` protected by update/delete triggers) tracking ticket creation, original AI predictions, routing, priority/status/department changes, human corrections, review decisions, actors, and UTC timestamps rendered chronologically in an expandable Ticket Activity Timeline.
+- **Model Lab Benchmarking & Regression Gate (`core/model_lab.py`, `core/versioning.py`, `ui/model_lab.py`, `ui/model_registry_page.py`):** Side-by-side comparison of Hugging Face checkpoints, immutable commit revisions, and threshold/template configs (`Macro F1`, `Accuracy`, confusion matrices, and latency), generating persisted Markdown/JSON regression reports, warning when a candidate degrades metrics/latency, preserving historical `model_versions` records (`ACTIVE` / `ARCHIVED` / `CANDIDATE` / `REJECTED`), storing per-inference config snapshots + `config_hash`, and requiring explicit human approval (plus regression acknowledgment) before promotion.
 
 ---
 
@@ -31,13 +33,15 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 ```mermaid
 flowchart TD
     UI["Streamlit UI (app.py + ui/)"] --> Service["TicketService (services/ticket_service.py)"]
+    API["FastAPI REST API (api/app.py)"] --> Service
     Service --> Analyzer["TicketAnalyzer (core/ticket_analyzer.py)"]
     Service --> KB["KnowledgeBaseEngine (core/knowledge_base.py)"]
+    Service --> Hooks["WebhookDispatcher (core/webhooks.py)"]
     Analyzer --> Router["ModelRouter (core/model_router.py)"]
     Router --> Manager["ModelManager (core/model_manager.py)"]
     KB --> Manager
-    Manager --> DeBERTa["DeBERTa Zero-Shot Classifier"]
-    Manager --> DistilBERT["Sentiment & Embedding Models"]
+    Manager --> DeBERTa["DeBERTa Zero-Shot & mDeBERTa"]
+    Manager --> Sentiment["RoBERTa Sentiment & MiniLM Embeddings"]
     Analyzer --> Rules["Business Rules (core/business_rules.py)"]
     Service --> DB[("SQLiteStore (data/swapdel.db)")]
 ```
@@ -53,16 +57,27 @@ Swapdel/
 ├── .gitignore
 ├── requirements.txt
 ├── app.py                      # Streamlit entrypoint
+├── api/
+│   ├── __init__.py
+│   ├── app.py                  # FastAPI entrypoint & 6 REST endpoints
+│   ├── schemas.py              # Pydantic request/response schemas & OpenAPI examples
+│   └── security.py             # API key auth, rate limiter & request size limit
 ├── config/
 │   ├── __init__.py
 │   └── settings.py             # Model IDs, category/department map, thresholds
 ├── core/
 │   ├── __init__.py
+│   ├── auth.py                 # Env-backed KB admin access control & hosted guard
 │   ├── business_rules.py       # Department mapping, 8-dimension urgency & review rules
+│   ├── explainability.py       # Model-native span occlusion & human-review explanations
 │   ├── sla.py                  # Configurable SLA targets, deadlines & department metrics
-│   ├── model_manager.py        # Lazy loading, caching, CPU/CUDA fallback
+│   ├── webhooks.py             # Outgoing webhooks with retries & SQLite logs
+│   ├── model_manager.py        # Thread-locked lazy loading, resource caps & CPU/CUDA fallback
 │   ├── model_router.py         # Task-to-model routing
 │   ├── ticket_analyzer.py      # End-to-end analysis orchestration
+│   ├── versioning.py           # Revision pinning, config snapshots & regression gating
+│   ├── bulk_jobs.py            # Non-blocking background CSV job queue, cancel & retries
+│   ├── bulk_processor.py       # Streaming CSV validation, batch processing & export
 │   ├── model_lab.py            # Side-by-side benchmarking & CSV export
 │   ├── similarity.py           # Cosine similarity & top-K duplicate ranking
 │   ├── knowledge_base.py       # TXT/MD/CSV parsing, KB caching & grounded drafting
@@ -85,27 +100,39 @@ Swapdel/
 │   ├── components.py           # Navigation, pipeline visualizer, result cards
 │   ├── dashboard.py            # Overview page
 │   ├── new_ticket.py           # Dedicated New Ticket submission page
+│   ├── bulk_upload.py          # Non-blocking background CSV jobs, live progress & retries
 │   ├── ticket_queue.py         # Search, filters, details & manual overrides
 │   ├── model_registry_page.py  # Live model state, load/unload controls
 │   ├── model_monitor.py        # Telemetry charts & inference execution logs
-│   ├── knowledge_base_page.py  # Authorized KB uploads, inspect, delete & re-index
+│   ├── knowledge_base_page.py  # Env-protected KB uploads, inspect, delete & re-index
 │   └── model_lab.py            # Model Lab comparison & benchmarking UI
+├── scripts/
+│   └── seed_sample_db.py       # Sanitized synthetic SQLite demo database generator
 ├── data/
 │   └── swapdel.db              # Auto-created at runtime (gitignored)
 └── tests/
+    ├── test_api_webhooks.py
+    ├── test_bulk_jobs.py
     ├── test_business_rules.py
+    ├── test_explainability_audit.py
+    ├── test_bulk_processing.py
     ├── test_knowledge_base.py
+    ├── test_phase18_audit.py
     ├── test_sla_urgency.py
     ├── test_model_manager.py
     ├── test_model_router.py
-    └── test_ticket_service.py
+    ├── test_multilingual.py
+    ├── test_similarity.py
+    ├── test_ticket_service.py
+    ├── test_ui_html.py
+    └── test_versioning_reproducibility.py
 ```
 
 ---
 
 ## Technology Stack
 
-- **UI:** Streamlit, Custom CSS
+- **UI & API:** Streamlit, Custom CSS, FastAPI, Uvicorn, HTTPX
 - **AI / ML:** Hugging Face `transformers`, PyTorch (`torch`), `sentencepiece`
 - **Data & Persistence:** Python `sqlite3`, `pandas`
 - **Testing:** `pytest`
@@ -123,34 +150,35 @@ Swapdel/
 | Multilingual Embeddings (`en`, `hi`, `mr`) | `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` | Cross-lingual 384-d embeddings (`Apache-2.0`, `~118M` params) |
 | Optional Agent Translation (`hi`/`mr` → `en`) | `Helsinki-NLP/opus-mt-mul-en` | Optional MarianMT English translation (`CC-BY-4.0`, `~300 MB`); never overwrites original text |
 
-### Phase 4 Model Evaluation Summary (`evaluation/dev_dataset.py`, `n=28` Dev Eval Set)
-> **Note:** `DEV_EVAL_DATASET` is a curated development evaluation dataset, not a production benchmark.
+### Evaluation Datasets vs. Held-Out Benchmarks (Important Distinction)
 
-- **Sentiment Upgrade:** Replaced `distilbert/distilbert-base-uncased-finetuned-sst-2-english` (binary; Accuracy `0.607`, Macro F1 `0.513`, Neutral F1 `0.000`) with `cardiffnlp/twitter-roberta-base-sentiment-latest` (3-class; Accuracy `0.929`, Macro F1 `0.939`, Neutral F1 `0.900`, avg CPU latency `77.2 ms`).
-- **Zero-Shot Classification Refinement:** Kept `MoritzLaurer/deberta-v3-xsmall-zeroshot-v1.1-all-33` and added descriptive intent hypotheses (`CATEGORY_HYPOTHESES`) plus an `Other/Uncertain` fallback threshold (`< 0.35`), improving dev Accuracy from `0.750` to `0.929` and Macro F1 from `0.692` to `0.927`.
+Swapdel separates development tuning sets from held-out comparisons. All figures below come from small offline CPU runs (`n = 21` to `n = 28`) and are **not** production SLA benchmarks:
 
-### How Model Routing Works
-
-1. `TicketAnalyzer.analyze()` validates message length (`5`–`2000` characters).
-2. `ModelRouter` dispatches `"classification"` and `"sentiment"` tasks to `ModelManager`.
-3. `ModelManager` lazily loads each model on first request on CPU (or CUDA if `ALLOW_CUDA = True` in `config/settings.py`, falling back to CPU on GPU errors) and caches pipelines in memory.
-4. `evaluate_business_rules()` assigns the target department (`Finance`, `Logistics`, `Technical Support`, `Returns Team`, `Account Support`, `General Support`), computes priority, and sets `NEEDS_REVIEW` if the top score `< 0.45` or top-2 margin `< 0.10`.
-5. `TicketService` persists the ticket and logs per-model inference latency to SQLite.
-
-### Phase 11 Model Lab Held-Out Benchmark (`evaluation/lab_dataset.py`, `n=21`, CPU)
+1. **Development Evaluation (`evaluation/dev_dataset.py`, `n=28` Dev Eval Set — used during development tuning):**
+   - **Sentiment Upgrade:** Replaced the legacy binary `distilbert/distilbert-base-uncased-finetuned-sst-2-english` (dev Accuracy `0.607`, Macro F1 `0.513`, Neutral F1 `0.000`) with 3-class `cardiffnlp/twitter-roberta-base-sentiment-latest` (dev Accuracy `0.929`, Macro F1 `0.939`, Neutral F1 `0.900`, avg CPU latency `77.2 ms`).
+   - **Zero-Shot Hypotheses & Fallback:** Added descriptive NLI hypotheses (`CATEGORY_HYPOTHESES`) and `< 0.35` `Other/Uncertain` gating on `MoritzLaurer/deberta-v3-xsmall-zeroshot-v1.1-all-33`, improving dev Accuracy from `0.750` to `0.929` and Macro F1 from `0.692` to `0.927`.
+2. **Model Lab Held-Out Comparison (`evaluation/lab_dataset.py`, `n=21`, CPU):**
 | Model | Cold Load | Cold 1st Inf | Warm Avg Inf | Weights Memory | Accuracy | Macro F1 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `cardiffnlp/twitter-roberta-base-sentiment-latest` | `11,192.8 ms` | `58.3 ms` | `71.3 ms` | `475.5 MB` | `0.9524` | `0.9522` |
-| `distilbert/distilbert-base-uncased-finetuned-sst-2-english` | `563.2 ms` | `28.9 ms` | `29.9 ms` | `255.4 MB` | `0.5238` | `0.4848` |
+| `distilbert/distilbert-base-uncased-finetuned-sst-2-english` *(Lab baseline only)* | `563.2 ms` | `28.9 ms` | `29.9 ms` | `255.4 MB` | `0.5238` | `0.4848` |
 
-### Phase 13 Multilingual Evaluation (`evaluation/multilingual_dataset.py`, `n=21`, CPU)
+3. **Multilingual Development Evaluation (`evaluation/multilingual_dataset.py`, `n=21`, CPU):**
 | Language | Models Used | Avg Latency | Category Acc | Sentiment Acc / Macro F1 |
 | :--- | :--- | :--- | :--- | :--- |
 | English (`en`, `n=7`) | `deberta-v3-xsmall` + `twitter-roberta-base` | `2,675.5 ms` | `1.000` (`7/7`) | `1.000` (`7/7`) / `1.000` |
 | Hindi (`hi`, `n=7`) | `mDeBERTa-v3-base-mnli-xnli` | `10,411.8 ms` | `0.857` (`6/7`) | `1.000` (`7/7`) / `1.000` |
 | Marathi (`mr`, `n=7`) | `mDeBERTa-v3-base-mnli-xnli` | `10,218.5 ms` | `0.571` (`4/7`) | `0.857` (`6/7`) / `0.852` |
 
-> **Known Multilingual Limitation:** Marathi is not in the XNLI training split of `mDeBERTa-v3-base-mnli-xnli` (relying on CC100 cross-lingual transfer), yielding lower classification accuracy (`0.571`) than Hindi (`0.857`) and English (`1.000`). Unsupported languages are explicitly blocked by `detect_language()`.
+> **Known Multilingual Limitation:** Marathi is not in the XNLI training split of `mDeBERTa-v3-base-mnli-xnli` (relying on CC100 transfer), and Romanized Hindi/Marathi accuracy on NLI checkpoints is lower than native Devanagari text; unsupported scripts and ambiguous Latin text prompt for manual language selection rather than guessing silently.
+
+### How Model Routing Works
+
+1. `TicketAnalyzer.analyze()` validates message length (`5`–`2000` characters) and resolves language via `detect_language()` (or explicit `language_override`).
+2. `ModelRouter` selects English models (`deberta-v3-xsmall` + `twitter-roberta-base`) or multilingual models (`mDeBERTa-v3-base-mnli-xnli`), plus optional MarianMT translation (`opus-mt-mul-en`).
+3. `ModelManager` enforces per-model initialization locks, concurrency bounds (`MAX_CONCURRENT_INFERENCES = 2`), experimental checkpoint resource limits, and CPU default execution with CUDA fallback.
+4. `evaluate_business_rules()` assigns the target department, runs 8-dimension sentiment-independent SLA urgency scoring (`Critical`/`High`/`Medium`/`Low`) with verbatim extracted evidence, and computes human-review flags.
+5. `TicketService` persists the ticket and inference logs in SQLite, checks top-5 duplicate embeddings and top-3 KB solutions, and dispatches bounded-retry outgoing webhooks when configured.
 
 ---
 
@@ -177,10 +205,35 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-### Run the Unit Test Suite & Evaluation Benchmark
+### Launch the FastAPI REST Service & OpenAPI Docs
+```powershell
+$env:SWAPDEL_API_KEY = "replace-with-strong-api-key"
+# Optional outgoing webhook targets and HMAC signing secret:
+# $env:SWAPDEL_WEBHOOK_URLS = "https://example.com/swapdel-webhook"
+# $env:SWAPDEL_WEBHOOK_SECRET = "replace-with-webhook-secret"
+
+python -m uvicorn api.app:app --host 127.0.0.1 --port 8000
+```
+Open interactive OpenAPI docs at `http://127.0.0.1:8000/docs`.
+
+#### Example API Requests
+```powershell
+# 1. Analyze and create a ticket
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/api/tickets" `
+  -Headers @{ "X-API-Key" = $env:SWAPDEL_API_KEY } `
+  -ContentType "application/json" `
+  -Body '{"message":"My payment was deducted twice for the same order.","external_ticket_id":"ZD-90412","metadata":{"channel":"api"}}'
+
+# 2. Check health & registered models
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/health" -Headers @{ "X-API-Key" = $env:SWAPDEL_API_KEY }
+Invoke-RestMethod -Method Get -Uri "http://127.0.0.1:8000/api/models" -Headers @{ "X-API-Key" = $env:SWAPDEL_API_KEY }
+```
+
+### Run Tests & Seed Sanitized Sample Data
 ```powershell
 python -m pytest -q
-python evaluation/benchmark.py
+# Optional: generate a sanitized synthetic demo SQLite DB without private data
+python scripts/seed_sample_db.py --db-path data/swapdel_sample.db
 ```
 
 ---
@@ -212,15 +265,16 @@ python evaluation/benchmark.py
 
 ---
 
-## Limitations & Future Improvements
+## Known Limitations & Security Considerations
 
-### Known Limitations
-- **Uncalibrated Model Scores:** Zero-shot and SST-2 scores are raw model outputs, not calibrated probabilities.
-- **Binary Sentiment Model:** `distilbert-base-uncased-finetuned-sst-2-english` has no `NEUTRAL` class, so neutral questions (e.g., *"Can you tell me about your return policy?"*) can be scored as `NEGATIVE`.
-- **Policy-Question Overlap:** Zero-shot NLI matches keywords like *"return policy"* strongly to `Refund/Return` instead of `General Inquiry`.
-- **CPU Latency:** First-run cold-load and CPU inference take several seconds per message compared to GPU-backed inference.
+- **Uncalibrated Model Scores & Policy Overlap:** Zero-shot and RoBERTa scores are raw model outputs, not calibrated probabilities; policy questions mentioning refunds (e.g., *"Can you tell me about your return policy?"*) can overlap heavily with `Refund/Return`.
+- **Single-Process Rate Limiting (`api/security.py`):** `SlidingWindowRateLimiter` tracks request counts per process in memory; multi-worker Uvicorn/Gunicorn deployments require a shared external store (e.g., Redis) for global enforcement.
+- **KB Authentication in Local Workstations:** Setting `SWAPDEL_KB_ADMIN_KEY` enforces password-verified KB mutations (`SWAPDEL_DEPLOYMENT_ENV=production` fails closed if unset); when omitted locally, the UI explicitly indicates unauthenticated local-only mode.
+- **OpenAPI Spec Visibility & SQLite Scaling:** FastAPI `/docs` and `/openapi.json` schemas are browseable without an API key, while all `/api/*` endpoints fail closed without a valid key. SQLite uses DB-level `LIMIT`/`OFFSET` pagination, whereas hosted ephemeral platforms reset local storage on redeploy and high-write multi-worker traffic requires PostgreSQL.
+- **CPU Inference Latency & Lexical Bounds:** CPU cold loads and transformer inference take `~0.5–3s` per ticket, and rule/Romanized language lexicons cannot anticipate every novel phrasing.
 
-### Future Improvements
-- Add a dedicated `Neutral` / 3-class sentiment model or calibration layer.
-- Support PostgreSQL / external storage via `st.secrets` for persistent cloud deployments.
-- Add batch CSV ticket import and human-in-the-loop feedback export for fine-tuning.
+## Future Improvements
+
+- Externalize rate limiting and database persistence to Redis and PostgreSQL for multi-worker deployments.
+- Add human-in-the-loop feedback (`ticket_feedback`) export pipelines for offline supervised LoRA fine-tuning.
+- Benchmark neural Romanized Hindi/Marathi classifiers and cross-encoder KB rerankers.

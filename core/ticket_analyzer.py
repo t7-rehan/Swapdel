@@ -3,10 +3,17 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from config.settings import MAX_MESSAGE_LENGTH, MIN_MESSAGE_LENGTH, SLA_TARGET_HOURS
+from config.settings import MAX_MESSAGE_LENGTH, MIN_MESSAGE_LENGTH, SLA_TARGET_HOURS, SUPPORTED_LANGUAGES
 from core.business_rules import evaluate_business_rules
-from core.language_detector import UnsupportedLanguageError, detect_language
+from core.explainability import generate_classification_explanation
+from core.language_detector import (
+    AmbiguousLanguageError,
+    LanguageDetectionResult,
+    UnsupportedLanguageError,
+    detect_language,
+)
 from core.model_router import ModelRouter
+from core.versioning import build_inference_config_snapshot
 
 
 @dataclass
@@ -48,6 +55,13 @@ class TicketAnalysisResult:
     priority_review_required: bool = False
     priority_review_reason: str = ""
     sla_target_hours: float = 24.0
+    classifier_revision: str = ""
+    sentiment_revision: str = ""
+    translation_revision: str = ""
+    model_revisions: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    inference_config: Dict[str, Any] = field(default_factory=dict)
+    config_hash: str = ""
+    explainability: Dict[str, Any] = field(default_factory=dict)
 
 
 def validate_ticket_message(message: str) -> str:
@@ -69,26 +83,58 @@ class TicketAnalyzer:
         self._router = router or ModelRouter()
 
     def analyze(
-        self, message: str, translate_to_english: bool = False
+        self,
+        message: str,
+        translate_to_english: bool = False,
+        language_override: Optional[str] = None,
+        uncertain_score_threshold: Optional[float] = None,
+        hypothesis_template: Optional[str] = None,
+        sla_targets: Optional[Dict[str, float]] = None,
+        similarity_threshold: Optional[float] = None,
+        include_explainability: bool = True,
     ) -> TicketAnalysisResult:
-        """Execute language-aware AI pipeline while preserving original customer text."""
+        """Execute language-aware AI pipeline while capturing immutable version/config snapshots."""
         cleaned = validate_ticket_message(message)
 
-        lang = detect_language(cleaned)
-        if not lang.is_supported:
-            raise UnsupportedLanguageError(lang.note)
+        if language_override and language_override != "auto":
+            if language_override not in SUPPORTED_LANGUAGES:
+                raise ValueError(
+                    f"Unsupported manual language override '{language_override}'. "
+                    f"Expected one of: {', '.join(SUPPORTED_LANGUAGES)}."
+                )
+            lang = LanguageDetectionResult(
+                language_code=language_override,
+                language_name=f"{SUPPORTED_LANGUAGES[language_override]} (Manual)",
+                is_supported=True,
+                method="manual-selection",
+                note=f"Language explicitly selected by user/caller ({language_override}).",
+                confidence=1.0,
+            )
+        else:
+            lang = detect_language(cleaned)
+            if not lang.is_supported:
+                if lang.requires_manual_selection:
+                    raise AmbiguousLanguageError(lang.note)
+                raise UnsupportedLanguageError(lang.note)
 
-        clf_res = self._router.classify_ticket(cleaned, language_code=lang.language_code)
+        clf_res = self._router.classify_ticket(
+            cleaned,
+            language_code=lang.language_code,
+            uncertain_threshold=uncertain_score_threshold,
+            hypothesis_template=hypothesis_template,
+        )
         sent_res = self._router.analyze_sentiment(cleaned, language_code=lang.language_code)
 
         translated_text = ""
         trans_model_id = ""
+        trans_rev = ""
         trans_load_ms = 0.0
         trans_inf_ms = 0.0
         if translate_to_english and lang.language_code != "en":
             tr_res = self._router.translate_to_english(cleaned)
             translated_text = tr_res["translated_text"]
             trans_model_id = tr_res["model_id"]
+            trans_rev = tr_res.get("model_revision", "")
             trans_load_ms = tr_res["load_time_ms"]
             trans_inf_ms = tr_res["inference_time_ms"]
 
@@ -100,8 +146,59 @@ class TicketAnalyzer:
             predicted_category=clf_res["predicted_category"],
         )
 
+        clf_rev = str(clf_res.get("model_revision", ""))
+        sent_rev = str(sent_res.get("model_revision", ""))
+        model_revisions: Dict[str, Dict[str, str]] = {
+            "classification": {
+                "model_id": clf_res["model_id"],
+                "revision": clf_rev,
+            },
+            "sentiment": {
+                "model_id": sent_res["model_id"],
+                "revision": sent_rev,
+            },
+        }
+        if trans_model_id:
+            model_revisions["translation"] = {
+                "model_id": trans_model_id,
+                "revision": str(trans_rev),
+            }
+
+        snap_kwargs: Dict[str, Any] = {
+            "language_code": lang.language_code,
+            "model_revisions": model_revisions,
+            "sla_targets": sla_targets,
+            "uncertain_score_threshold": clf_res.get("uncertain_score_threshold"),
+            "hypothesis_template": clf_res.get("hypothesis_template"),
+        }
+        if similarity_threshold is not None:
+            snap_kwargs["similarity_threshold"] = similarity_threshold
+        inf_config, cfg_hash = build_inference_config_snapshot(**snap_kwargs)
+
         total_load_ms = clf_res["load_time_ms"] + sent_res["load_time_ms"] + trans_load_ms
         total_inf_ms = clf_res["inference_time_ms"] + sent_res["inference_time_ms"] + trans_inf_ms
+
+        explainability_payload = generate_classification_explanation(
+            router=self._router,
+            message=cleaned,
+            predicted_category=clf_res["predicted_category"],
+            category_model_score=clf_res["model_score"],
+            alternative_categories=clf_res["alternatives"],
+            all_scores=clf_res["all_scores"],
+            sentiment=sent_res["predicted_sentiment"],
+            sentiment_model_score=sent_res["model_score"],
+            sentiment_scores=sent_res["scores"],
+            human_review_status=rules_res.human_review_status,
+            review_reason=rules_res.review_reason,
+            priority=rules_res.priority,
+            priority_review_required=rules_res.priority_review_required,
+            priority_review_reason=rules_res.priority_review_reason,
+            classifier_model_id=clf_res["model_id"],
+            language_code=lang.language_code,
+            uncertain_score_threshold=clf_res.get("uncertain_score_threshold"),
+            hypothesis_template=clf_res.get("hypothesis_template"),
+            run_occlusion=include_explainability,
+        )
 
         return TicketAnalysisResult(
             message=cleaned,
@@ -141,4 +238,11 @@ class TicketAnalyzer:
             sla_target_hours=float(
                 SLA_TARGET_HOURS.get(rules_res.priority, SLA_TARGET_HOURS["Medium"])
             ),
+            classifier_revision=clf_rev,
+            sentiment_revision=sent_rev,
+            translation_revision=str(trans_rev),
+            model_revisions=model_revisions,
+            inference_config=inf_config,
+            config_hash=cfg_hash,
+            explainability=explainability_payload,
         )

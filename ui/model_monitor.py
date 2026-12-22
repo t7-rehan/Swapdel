@@ -125,11 +125,17 @@ def render() -> None:
             st.bar_chart(chart_df)
 
     st.markdown('<div class="section-kicker">Execution History</div>', unsafe_allow_html=True)
+    if "model_revision" not in df.columns:
+        df["model_revision"] = ""
+    if "config_hash" not in df.columns:
+        df["config_hash"] = ""
     hist_df = df[
         [
             "id",
             "ticket_id",
             "model_id",
+            "model_revision",
+            "config_hash",
             "task",
             "status",
             "inference_time_ms",
@@ -142,6 +148,8 @@ def render() -> None:
             "id": "Event ID",
             "ticket_id": "Ticket ID",
             "model_id": "Model ID",
+            "model_revision": "Revision",
+            "config_hash": "Config Hash",
             "task": "Task",
             "status": "Status",
             "inference_time_ms": "Inference (ms)",
@@ -150,6 +158,8 @@ def render() -> None:
             "created_at": "Timestamp",
         }
     )
+    hist_df["Revision"] = hist_df["Revision"].map(lambda s: str(s)[:12] if s else "—")
+    hist_df["Config Hash"] = hist_df["Config Hash"].map(lambda s: str(s)[:12] if s else "—")
     hist_df["Inference (ms)"] = hist_df["Inference (ms)"].round(1)
     hist_df["Load (ms)"] = hist_df["Load (ms)"].round(1)
     st.dataframe(hist_df, width="stretch", hide_index=True)

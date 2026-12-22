@@ -1,10 +1,11 @@
 """Centralized configuration for Swapdel backend, AI orchestration, and UI metadata."""
 
+import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
-DB_PATH = DATA_DIR / "swapdel.db"
+DB_PATH = Path(os.getenv("SWAPDEL_DB_PATH", str(DATA_DIR / "swapdel.db")))
 
 # Pretrained Hugging Face model IDs
 CLASSIFIER_MODEL_ID = "MoritzLaurer/deberta-v3-xsmall-zeroshot-v1.1-all-33"
@@ -35,6 +36,8 @@ MODEL_METADATA = {
             "descriptive intent hypotheses and an Other/Uncertain fallback."
         ),
         "hf_url": f"https://huggingface.co/{CLASSIFIER_MODEL_ID}",
+        "revision": "main",
+        "version_label": "v1.1-deberta-hyps",
     },
     "sentiment": {
         "display_name": "CardiffNLP RoBERTa 3-Class Sentiment (EN)",
@@ -45,6 +48,8 @@ MODEL_METADATA = {
             "polarity (CC-BY-4.0)."
         ),
         "hf_url": f"https://huggingface.co/{SENTIMENT_MODEL_ID}",
+        "revision": "main",
+        "version_label": "v2.0-roberta-3class",
     },
     "embedding": {
         "display_name": "MiniLM-L6-v2 Sentence Embeddings (EN)",
@@ -55,6 +60,8 @@ MODEL_METADATA = {
             "semantic duplicate ticket detection."
         ),
         "hf_url": f"https://huggingface.co/{EMBEDDING_MODEL_ID}",
+        "revision": "main",
+        "version_label": f"minilm-{EMBEDDING_MODEL_VERSION}",
     },
     "multilingual_classifier": {
         "display_name": "mDeBERTa-v3 Multilingual NLI (HI / MR)",
@@ -65,6 +72,8 @@ MODEL_METADATA = {
             "and 3-class sentiment scoring on Hindi and Marathi customer tickets."
         ),
         "hf_url": f"https://huggingface.co/{MULTILINGUAL_CLASSIFIER_MODEL_ID}",
+        "revision": "main",
+        "version_label": "v1.0-mdeberta-xnli",
     },
     "multilingual_embedding": {
         "display_name": "Multilingual MiniLM-L12 Embeddings (EN / HI / MR)",
@@ -75,6 +84,8 @@ MODEL_METADATA = {
             "detection across Hindi, Marathi, and English."
         ),
         "hf_url": f"https://huggingface.co/{MULTILINGUAL_EMBEDDING_MODEL_ID}",
+        "revision": "main",
+        "version_label": f"ml-{MULTILINGUAL_EMBEDDING_VERSION}",
     },
     "translator": {
         "display_name": "OPUS-MT Multilingual → English Translator",
@@ -85,12 +96,17 @@ MODEL_METADATA = {
             "while preserving original Hindi/Marathi messages."
         ),
         "hf_url": f"https://huggingface.co/{TRANSLATION_MODEL_ID}",
+        "revision": "main",
+        "version_label": "v1.0-opus-mt",
     },
 }
 
 # Execution device configuration: "cpu" is the reliable default; set ALLOW_CUDA=True for GPU
 DEFAULT_DEVICE = "cpu"
 ALLOW_CUDA = False
+MAX_CONCURRENT_INFERENCES = 2
+EXPERIMENTAL_MODEL_WARN_MB = 600.0
+EXPERIMENTAL_MODEL_MAX_MB = 1500.0
 
 # Candidate ticket categories & descriptive NLI hypotheses
 CATEGORIES = [
@@ -164,6 +180,31 @@ KB_MIN_SIMILARITY_THRESHOLD = 0.25
 KB_RELIABLE_THRESHOLD = 0.35
 KB_CHUNK_MAX_CHARS = 480
 KB_CHUNK_OVERLAP_CHARS = 60
+
+# Bulk CSV upload & batch processing settings
+BULK_DEFAULT_BATCH_SIZE = 25
+BULK_MAX_BATCH_SIZE = 200
+BULK_MAX_ROWS_PER_UPLOAD = 2000
+BULK_MAX_UPLOAD_MB = 10
+BULK_JOB_MAX_WORKERS = 2
+BULK_JOB_STATUSES = ("Queued", "Running", "Completed", "Failed", "Cancelled")
+
+# REST API & Webhook security/delivery settings (secrets come strictly from env vars)
+API_MAX_REQUEST_BYTES = 32_768
+API_MAX_METADATA_KEYS = 20
+API_MAX_METADATA_BYTES = 4_096
+API_RATE_LIMIT_REQUESTS = 60
+API_RATE_LIMIT_WINDOW_SECONDS = 60
+
+WEBHOOK_MAX_RETRIES = 3
+WEBHOOK_TIMEOUT_SECONDS = 5.0
+WEBHOOK_BACKOFF_SECONDS = 0.25
+WEBHOOK_EVENT_TYPES = (
+    "ticket.created",
+    "ticket.high_priority",
+    "ticket.needs_review",
+    "ticket.status_changed",
+)
 
 # Configurable urgency rules across 8 dimensions (sentiment alone never triggers urgency)
 URGENCY_SIGNAL_RULES = (

@@ -25,6 +25,7 @@ def test_all_pages_render_clean_html_without_code_blocks(monkeypatch):
 
     for page in [
         "New Ticket",
+        "Bulk Upload",
         "Ticket Queue",
         "Knowledge Base",
         "Model Registry",

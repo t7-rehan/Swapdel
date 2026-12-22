@@ -66,8 +66,9 @@ class ModelRouter:
         candidate_labels: Optional[List[str]] = None,
         uncertain_threshold: Optional[float] = None,
         language_code: str = "en",
+        hypothesis_template: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Run zero-shot classification using language-selected model and hypotheses."""
+        """Run zero-shot classification using language-selected model, revision, and hypotheses."""
         model_key = self.get_model_for_task("classification", language_code=language_code)
         eff_threshold = (
             uncertain_threshold
@@ -78,6 +79,7 @@ class ModelRouter:
                 else UNCERTAIN_SCORE_THRESHOLD
             )
         )
+        eff_template = hypothesis_template or CLASSIFICATION_HYPOTHESIS_TEMPLATE
 
         if candidate_labels is None:
             hypotheses = list(CATEGORY_HYPOTHESES.keys())
@@ -85,7 +87,7 @@ class ModelRouter:
                 model_key,
                 text,
                 candidate_labels=hypotheses,
-                hypothesis_template=CLASSIFICATION_HYPOTHESIS_TEMPLATE,
+                hypothesis_template=eff_template,
                 multi_label=False,
             )
             raw = res["output"]
@@ -109,6 +111,9 @@ class ModelRouter:
             "alternatives": [{"category": lbl, "model_score": sc} for lbl, sc in scored[1:]],
             "all_scores": scored,
             "model_id": res["model_id"],
+            "model_revision": res.get("model_revision", ""),
+            "uncertain_score_threshold": eff_threshold,
+            "hypothesis_template": eff_template,
             "load_time_ms": res["load_time_ms"],
             "inference_time_ms": res["inference_time_ms"],
         }
@@ -137,6 +142,7 @@ class ModelRouter:
                 "model_score": scores[predicted],
                 "scores": scores,
                 "model_id": res["model_id"],
+                "model_revision": res.get("model_revision", ""),
                 "load_time_ms": res["load_time_ms"],
                 "inference_time_ms": res["inference_time_ms"],
             }
@@ -156,6 +162,7 @@ class ModelRouter:
             "model_score": scores[predicted],
             "scores": scores,
             "model_id": res["model_id"],
+            "model_revision": res.get("model_revision", ""),
             "load_time_ms": res["load_time_ms"],
             "inference_time_ms": res["inference_time_ms"],
         }
@@ -167,6 +174,7 @@ class ModelRouter:
         return {
             "translated_text": str(res["output"]).strip(),
             "model_id": res["model_id"],
+            "model_revision": res.get("model_revision", ""),
             "load_time_ms": res["load_time_ms"],
             "inference_time_ms": res["inference_time_ms"],
         }

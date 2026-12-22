@@ -1,23 +1,48 @@
 """Ticket lifecycle, human-in-the-loop review, and analytics service."""
 
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+import json
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from config.settings import (
+    ALL_CATEGORIES,
+    API_MAX_METADATA_BYTES,
+    API_MAX_METADATA_KEYS,
+    BULK_DEFAULT_BATCH_SIZE,
     CLASSIFIER_MODEL_ID,
+    DEPARTMENT_MAP,
     DUPLICATE_RELATION_STATUSES,
     EMBEDDING_MODEL_ID,
     EMBEDDING_MODEL_VERSION,
     ESCALATION_STATUSES,
+    HUMAN_REVIEW_STATUSES,
     KB_MIN_SIMILARITY_THRESHOLD,
     KB_RELIABLE_THRESHOLD,
     KB_TOP_K,
     MULTILINGUAL_EMBEDDING_MODEL_ID,
     MULTILINGUAL_EMBEDDING_VERSION,
+    PRIORITY_LEVELS,
     SENTIMENT_MODEL_ID,
     SIMILARITY_THRESHOLD,
+    TICKET_STATUSES,
     TOP_SIMILAR_LIMIT,
 )
+from core.auth import (
+    is_kb_auth_configured,
+    is_public_deployment,
+    require_kb_write_access,
+    verify_kb_admin_token,
+)
+from core.bulk_jobs import BulkJobManager
+from core.bulk_processor import (
+    BulkCSVSpec,
+    BulkProcessingResult,
+    BulkProgressSnapshot,
+    build_ticket_storage_payload,
+    inspect_bulk_csv,
+    run_bulk_processing,
+)
+from core.explainability import generate_classification_explanation
 from core.knowledge_base import (
     KBRetrievalResult,
     KnowledgeBaseEngine,
@@ -40,7 +65,28 @@ from core.sla import (
     format_utc_timestamp,
 )
 from core.ticket_analyzer import TicketAnalysisResult, TicketAnalyzer, validate_ticket_message
+from core.versioning import (
+    ModelConfigSpec,
+    RegressionEvaluationReport,
+    build_inference_config_snapshot,
+    evaluate_model_configurations,
+    resolve_hf_commit_revision,
+)
+from core.webhooks import WebhookDispatcher
 from database.sqlite_store import SQLiteStore
+
+
+def _validate_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise ValueError("Metadata must be a JSON object.")
+    if len(metadata) > API_MAX_METADATA_KEYS:
+        raise ValueError(f"Metadata cannot exceed {API_MAX_METADATA_KEYS} keys.")
+    encoded = json.dumps(metadata, default=str).encode("utf-8")
+    if len(encoded) > API_MAX_METADATA_BYTES:
+        raise ValueError(f"Metadata exceeds {API_MAX_METADATA_BYTES} bytes.")
+    return metadata
 
 
 class TicketService:
@@ -51,11 +97,98 @@ class TicketService:
         analyzer: Optional[TicketAnalyzer] = None,
         store: Optional[SQLiteStore] = None,
         manager: Optional[ModelManager] = None,
+        webhooks: Optional[WebhookDispatcher] = None,
     ) -> None:
         self._manager = manager or get_model_manager()
         self._analyzer = analyzer or TicketAnalyzer(router=ModelRouter(manager=self._manager))
         self._store = store or SQLiteStore()
         self._kb = KnowledgeBaseEngine(manager=self._manager, store=self._store)
+        self._webhooks = webhooks or WebhookDispatcher(store=self._store)
+        self._bulk_jobs = BulkJobManager(
+            analyzer=self._analyzer,
+            store=self._store,
+            get_sla_targets=self.get_sla_targets,
+            get_classification_overrides=self._active_classification_overrides,
+        )
+        self._sync_active_versions_to_manager()
+
+    def _sync_active_versions_to_manager(self) -> None:
+        if not hasattr(self._manager, "set_active_model_version"):
+            return
+        for item in self._manager.list_models(include_experimental=False):
+            active = self._store.get_active_model_version(item["key"])
+            if not active:
+                continue
+            if (
+                active["model_id"] != item["model_id"]
+                or active["requested_revision"] != item.get("requested_revision", "main")
+            ):
+                self._manager.set_active_model_version(
+                    key=item["key"],
+                    model_id=active["model_id"],
+                    requested_revision=active["requested_revision"],
+                    resolved_revision=active.get("resolved_revision", ""),
+                    version_label=active.get("version_label", ""),
+                )
+
+    def _active_classification_overrides(self) -> tuple[Optional[float], Optional[str]]:
+        active = self._store.get_active_model_version("classification")
+        if not active or active.get("approved_by") == "system-default":
+            return None, None
+        cfg = json.loads(active.get("config_json") or "{}")
+        return cfg.get("uncertain_score_threshold"), cfg.get("hypothesis_template")
+
+    def _emit_created_webhooks(
+        self,
+        ticket_id: int,
+        analysis: TicketAnalysisResult,
+        sla_info: Dict[str, Any],
+        external_ticket_id: str,
+        metadata: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        payload = {
+            "ticket_id": ticket_id,
+            "external_ticket_id": external_ticket_id or None,
+            "metadata": metadata,
+            "predicted_category": analysis.predicted_category,
+            "department": analysis.assigned_department,
+            "sentiment": analysis.predicted_sentiment,
+            "suggested_priority": analysis.suggested_priority,
+            "human_review_status": analysis.human_review_status,
+            "human_review_required": bool(
+                analysis.human_review_status == "NEEDS_REVIEW"
+                or analysis.priority_review_required
+            ),
+            "sla_status": sla_info.get("sla_status", "On Track"),
+        }
+        deliveries = self._webhooks.dispatch_event("ticket.created", ticket_id, payload)
+        if analysis.suggested_priority in ("High", "Critical"):
+            deliveries.extend(
+                self._webhooks.dispatch_event("ticket.high_priority", ticket_id, payload)
+            )
+        if analysis.human_review_status == "NEEDS_REVIEW" or analysis.priority_review_required:
+            deliveries.extend(
+                self._webhooks.dispatch_event("ticket.needs_review", ticket_id, payload)
+            )
+        return deliveries
+
+    def _emit_status_changed_webhook(
+        self,
+        ticket_id: int,
+        previous_status: str,
+        updated_ticket: Optional[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        if not updated_ticket or previous_status == updated_ticket["ticket_status"]:
+            return []
+        payload = {
+            "ticket_id": ticket_id,
+            "external_ticket_id": updated_ticket.get("external_ticket_ref") or None,
+            "previous_status": previous_status,
+            "ticket_status": updated_ticket["ticket_status"],
+            "department": updated_ticket["assigned_department"],
+            "suggested_priority": updated_ticket["suggested_priority"],
+        }
+        return self._webhooks.dispatch_event("ticket.status_changed", ticket_id, payload)
 
     def create_ticket(
         self,
@@ -63,15 +196,33 @@ class TicketService:
         progress_callback: Optional[Callable[[str], None]] = None,
         similarity_threshold: float = SIMILARITY_THRESHOLD,
         translate_to_english: bool = False,
+        external_ticket_id: Optional[str] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        language_override: Optional[str] = None,
+        include_explainability: bool = True,
+        actor: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Validate, detect language, route models, persist ticket, and find duplicates."""
+        """Validate, detect language, route models, persist ticket, notify webhooks, and find duplicates."""
         cleaned = validate_ticket_message(message)
+        clean_ext_id = (external_ticket_id or "").strip()
+        if len(clean_ext_id) > 128:
+            raise ValueError("external_ticket_id must not exceed 128 characters.")
+        clean_meta = _validate_metadata(metadata)
         if progress_callback:
             progress_callback("Detecting language and preparing AI Model Router...")
 
+        sla_targets = self.get_sla_targets()
+        unc_thresh, hyp_tmpl = self._active_classification_overrides()
         try:
             analysis: TicketAnalysisResult = self._analyzer.analyze(
-                cleaned, translate_to_english=translate_to_english
+                cleaned,
+                translate_to_english=translate_to_english,
+                language_override=language_override,
+                uncertain_score_threshold=unc_thresh,
+                hypothesis_template=hyp_tmpl,
+                sla_targets=sla_targets,
+                similarity_threshold=similarity_threshold,
+                include_explainability=include_explainability,
             )
         except Exception as exc:
             self._store.log_inference_event(
@@ -85,78 +236,41 @@ class TicketService:
             )
             raise
 
+        if analysis.classifier_revision:
+            self._store.update_active_resolved_revision(
+                "classification", analysis.classifier_revision
+            )
+        if analysis.sentiment_revision:
+            self._store.update_active_resolved_revision(
+                "sentiment", analysis.sentiment_revision
+            )
+
         if progress_callback:
             progress_callback("Applying business rules and saving ticket to SQLite...")
 
-        ticket_id = self._store.insert_ticket(
-            {
-                "original_message": analysis.message,
-                "predicted_category": analysis.predicted_category,
-                "final_category": analysis.predicted_category,
-                "category_model_score": analysis.category_model_score,
-                "alternative_scores": analysis.alternative_categories,
-                "sentiment": analysis.predicted_sentiment,
-                "sentiment_model_score": analysis.sentiment_model_score,
-                "sentiment_scores": analysis.sentiment_scores,
-                "original_department": analysis.assigned_department,
-                "assigned_department": analysis.assigned_department,
-                "original_priority": analysis.suggested_priority,
-                "suggested_priority": analysis.suggested_priority,
-                "priority_reason": analysis.priority_reason,
-                "urgency_signals": analysis.urgency_signals,
-                "urgency_evidence": analysis.urgency_evidence,
-                "priority_basis": analysis.priority_basis,
-                "priority_confidence_note": analysis.priority_confidence_note,
-                "priority_review_required": analysis.priority_review_required,
-                "escalation_status": (
-                    "Recommended" if analysis.suggested_priority == "Critical" else "None"
-                ),
-                "human_review_status": analysis.human_review_status,
-                "review_reason": analysis.review_reason,
-                "review_outcome": "PENDING",
-                "ticket_status": "New",
-                "detected_language": analysis.detected_language,
-                "language_name": analysis.language_name,
-                "translated_message": analysis.translated_message,
-                "translation_model_id": analysis.translation_model_id,
-                "model_ids": {
-                    "classification": analysis.classifier_model_id,
-                    "sentiment": analysis.sentiment_model_id,
-                    **(
-                        {"translation": analysis.translation_model_id}
-                        if analysis.translation_model_id
-                        else {}
-                    ),
-                },
-                "model_loading_time_ms": analysis.model_loading_time_ms,
-                "inference_time_ms": analysis.inference_time_ms,
-            }
-        )
+        extra_fields: Dict[str, Any] = {}
+        if clean_ext_id:
+            extra_fields["external_ticket_ref"] = clean_ext_id
+        if clean_meta:
+            extra_fields["metadata"] = clean_meta
+        if actor:
+            extra_fields["created_by_actor"] = actor
 
-        self._store.log_inference_event(
-            ticket_id=ticket_id,
-            model_id=analysis.classifier_model_id,
-            task="zero-shot-classification",
-            model_loading_time_ms=analysis.classifier_load_ms,
-            inference_time_ms=analysis.classifier_inference_ms,
-            status="SUCCESS",
+        ticket_record, event_rows = build_ticket_storage_payload(
+            analysis, extra=extra_fields or None
         )
-        self._store.log_inference_event(
-            ticket_id=ticket_id,
-            model_id=analysis.sentiment_model_id,
-            task="sentiment-analysis",
-            model_loading_time_ms=analysis.sentiment_load_ms,
-            inference_time_ms=analysis.sentiment_inference_ms,
-            status="SUCCESS",
-        )
-        if analysis.translation_model_id:
+        ticket_id = self._store.insert_ticket(ticket_record)
+        for ev in event_rows:
             self._store.log_inference_event(
                 ticket_id=ticket_id,
-                model_id=analysis.translation_model_id,
-                task="translation",
-                model_loading_time_ms=analysis.translation_load_ms,
-                inference_time_ms=analysis.translation_inference_ms,
-                status="SUCCESS",
+                model_id=ev["model_id"],
+                model_revision=ev.get("model_revision", ""),
+                task=ev["task"],
+                model_loading_time_ms=ev["model_loading_time_ms"],
+                inference_time_ms=ev["inference_time_ms"],
+                status=ev["status"],
+                config_hash=ev.get("config_hash", ""),
+                config_snapshot=ev.get("config_snapshot"),
             )
 
         similar_tickets = self._embed_and_search(
@@ -178,13 +292,23 @@ class TicketService:
             or sla_targets.get(analysis.suggested_priority, analysis.sla_target_hours)
         )
         sla_info = evaluate_ticket_sla(stored_ticket, sla_targets=sla_targets) if stored_ticket else {}
+        webhook_deliveries = self._emit_created_webhooks(
+            ticket_id=ticket_id,
+            analysis=analysis,
+            sla_info=sla_info,
+            external_ticket_id=clean_ext_id,
+            metadata=clean_meta,
+        )
 
         return {
             "ticket_id": ticket_id,
             "analysis": analysis,
+            "explainability": analysis.explainability,
+            "audit_events": self._store.list_ticket_audit_events(ticket_id),
             "similar_tickets": similar_tickets,
             "kb_solutions": kb_solutions,
             "sla": sla_info,
+            "webhook_deliveries": webhook_deliveries,
         }
 
     @staticmethod
@@ -336,15 +460,49 @@ class TicketService:
         ticket_id: int,
         related_ticket_id: Optional[int],
         status: str,
+        actor: str = "agent",
     ) -> bool:
         """Record agent confirmation/dismissal of duplicate relation (never deletes tickets)."""
         if status not in DUPLICATE_RELATION_STATUSES:
             raise ValueError(f"Invalid duplicate status: {status}")
         if related_ticket_id is not None and related_ticket_id == ticket_id:
             raise ValueError("A ticket cannot be marked as a duplicate of itself.")
-        return self._store.update_duplicate_relation(ticket_id, status, related_ticket_id)
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        updated = self._store.update_duplicate_relation(ticket_id, status, related_ticket_id)
+        if updated:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="duplicate_relation_updated",
+                actor=actor,
+                summary=f"Duplicate status updated to '{status}'"
+                + (f" linked to Ticket #{related_ticket_id}" if related_ticket_id else ""),
+                previous_state={
+                    "duplicate_status": existing.get("duplicate_status") or "UNCHECKED",
+                    "duplicate_of_ticket_id": existing.get("duplicate_of_ticket_id"),
+                },
+                new_state={
+                    "duplicate_status": status,
+                    "duplicate_of_ticket_id": related_ticket_id,
+                },
+            )
+        return updated
 
     # --- Knowledge Base Management & Retrieval ---
+
+    def get_kb_security_status(self, auth_token: Optional[str] = None) -> Dict[str, bool]:
+        """Report real KB auth state without claiming an unconfigured toggle provides security."""
+        auth_configured = is_kb_auth_configured()
+        is_public = is_public_deployment()
+        authenticated = verify_kb_admin_token(auth_token) if auth_configured else False
+        can_edit = authenticated if auth_configured else (not is_public)
+        return {
+            "auth_configured": auth_configured,
+            "is_public": is_public,
+            "authenticated": authenticated,
+            "can_edit": can_edit,
+        }
 
     def upload_kb_document(
         self,
@@ -352,10 +510,10 @@ class TicketService:
         raw_bytes: bytes,
         default_category: str = "General Inquiry",
         is_authorized: bool = True,
+        auth_token: Optional[str] = None,
     ) -> List[int]:
-        """Parse, chunk, embed, and store TXT/Markdown/CSV KB uploads for authorized users."""
-        if not is_authorized:
-            raise PermissionError("Authorization required to upload Knowledge Base documents.")
+        """Parse, chunk, embed, and store TXT/Markdown/CSV KB uploads when authorized."""
+        require_kb_write_access(is_authorized=is_authorized, auth_token=auth_token)
         entries = parse_kb_upload(filename, raw_bytes, default_category=default_category)
         return self._kb.index_parsed_entries(entries)
 
@@ -371,19 +529,24 @@ class TicketService:
         """Return indexed excerpts for a KB document."""
         return self._store.list_kb_chunks(doc_id=doc_id)
 
-    def delete_kb_document(self, doc_id: int, is_authorized: bool = True) -> bool:
+    def delete_kb_document(
+        self,
+        doc_id: int,
+        is_authorized: bool = True,
+        auth_token: Optional[str] = None,
+    ) -> bool:
         """Delete a KB document and invalidate cached embeddings."""
-        if not is_authorized:
-            raise PermissionError("Authorization required to delete Knowledge Base documents.")
+        require_kb_write_access(is_authorized=is_authorized, auth_token=auth_token)
         deleted = self._store.delete_kb_document(doc_id)
         if deleted:
             self._kb.invalidate_cache()
         return deleted
 
-    def reindex_kb(self, is_authorized: bool = True) -> int:
+    def reindex_kb(
+        self, is_authorized: bool = True, auth_token: Optional[str] = None
+    ) -> int:
         """Re-chunk and re-embed all Knowledge Base documents."""
-        if not is_authorized:
-            raise PermissionError("Authorization required to re-index the Knowledge Base.")
+        require_kb_write_access(is_authorized=is_authorized, auth_token=auth_token)
         return self._kb.reindex_all()
 
     def retrieve_kb_solutions(
@@ -420,10 +583,11 @@ class TicketService:
         cat = ticket.get("final_category") or ticket.get("predicted_category")
         return self.retrieve_kb_solutions(query_text=query, predicted_category=cat)
 
-    def seed_sample_kb(self, is_authorized: bool = True) -> List[int]:
+    def seed_sample_kb(
+        self, is_authorized: bool = True, auth_token: Optional[str] = None
+    ) -> List[int]:
         """Seed clearly labeled sample company KB FAQs for demonstration."""
-        if not is_authorized:
-            raise PermissionError("Authorization required to seed Knowledge Base documents.")
+        require_kb_write_access(is_authorized=is_authorized, auth_token=auth_token)
         sample_entries = [
             ParsedKBEntry(
                 title="Duplicate Billing Charges Resolution",
@@ -543,6 +707,250 @@ class TicketService:
             review_outcome=review_outcome,
         )
 
+    def filter_tickets_paginated(
+        self,
+        search_query: Optional[str] = None,
+        category: Optional[str] = None,
+        department: Optional[str] = None,
+        priority: Optional[str] = None,
+        ticket_status: Optional[str] = None,
+        human_review_status: Optional[str] = None,
+        review_outcome: Optional[str] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        """Return DB-level LIMIT/OFFSET ticket page and matching total count."""
+        return self._store.list_tickets_paginated(
+            search_query=search_query,
+            category=category,
+            department=department,
+            priority=priority,
+            ticket_status=ticket_status,
+            human_review_status=human_review_status,
+            review_outcome=review_outcome,
+            limit=limit,
+            offset=offset,
+        )
+
+    def _record_ticket_change_audit_events(
+        self,
+        ticket_id: int,
+        before: Dict[str, Any],
+        after: Dict[str, Any],
+        actor: str,
+        reviewer_notes: str = "",
+        review_outcome: Optional[str] = None,
+    ) -> None:
+        """Append chronological field-level and review audit records without overwriting prior events."""
+        prev_cat = before.get("final_category") or before["predicted_category"]
+        new_cat = after.get("final_category") or after["predicted_category"]
+        if new_cat != prev_cat:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="human_correction",
+                actor=actor,
+                summary=f"Category corrected from '{prev_cat}' to '{new_cat}'",
+                previous_state={"final_category": prev_cat},
+                new_state={"final_category": new_cat},
+                details={"reviewer_notes": reviewer_notes},
+            )
+
+        if after["assigned_department"] != before["assigned_department"]:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="department_changed",
+                actor=actor,
+                summary=(
+                    f"Department reassigned from '{before['assigned_department']}' "
+                    f"to '{after['assigned_department']}'"
+                ),
+                previous_state={"assigned_department": before["assigned_department"]},
+                new_state={"assigned_department": after["assigned_department"]},
+            )
+
+        if after["suggested_priority"] != before["suggested_priority"]:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="priority_changed",
+                actor=actor,
+                summary=(
+                    f"Priority changed from '{before['suggested_priority']}' "
+                    f"to '{after['suggested_priority']}'"
+                ),
+                previous_state={
+                    "suggested_priority": before["suggested_priority"],
+                    "sla_deadline_at": before.get("sla_deadline_at"),
+                },
+                new_state={
+                    "suggested_priority": after["suggested_priority"],
+                    "sla_deadline_at": after.get("sla_deadline_at"),
+                },
+            )
+
+        if after["ticket_status"] != before["ticket_status"]:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="status_changed",
+                actor=actor,
+                summary=(
+                    f"Ticket status changed from '{before['ticket_status']}' "
+                    f"to '{after['ticket_status']}'"
+                ),
+                previous_state={"ticket_status": before["ticket_status"]},
+                new_state={"ticket_status": after["ticket_status"]},
+            )
+
+        prev_esc = before.get("escalation_status") or "None"
+        new_esc = after.get("escalation_status") or "None"
+        if new_esc != prev_esc:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="escalation_changed",
+                actor=actor,
+                summary=f"Escalation status updated from '{prev_esc}' to '{new_esc}'",
+                previous_state={"escalation_status": prev_esc},
+                new_state={"escalation_status": new_esc},
+            )
+
+        if not before.get("responded_at") and after.get("responded_at"):
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="response_recorded",
+                actor=actor,
+                summary="Initial agent response recorded for SLA tracking",
+                previous_state={"responded_at": None},
+                new_state={"responded_at": after["responded_at"]},
+            )
+
+        if review_outcome is not None:
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="review_decision",
+                actor=actor,
+                summary=f"Review decision recorded: {review_outcome} ({after['human_review_status']})",
+                previous_state={
+                    "human_review_status": before.get("human_review_status"),
+                    "review_outcome": before.get("review_outcome") or "PENDING",
+                },
+                new_state={
+                    "human_review_status": after.get("human_review_status"),
+                    "review_outcome": review_outcome,
+                    "final_category": new_cat,
+                    "assigned_department": after["assigned_department"],
+                    "suggested_priority": after["suggested_priority"],
+                },
+                details={
+                    "reviewer_notes": reviewer_notes,
+                    "original_ai": {
+                        "predicted_category": before["predicted_category"],
+                        "original_department": before.get("original_department")
+                        or before["assigned_department"],
+                        "original_priority": before.get("original_priority")
+                        or before["suggested_priority"],
+                    },
+                },
+            )
+        elif after.get("human_review_status") != before.get("human_review_status"):
+            self._store.append_ticket_audit_event(
+                ticket_id=ticket_id,
+                event_type="review_status_changed",
+                actor=actor,
+                summary=(
+                    f"Human review status updated from '{before.get('human_review_status')}' "
+                    f"to '{after.get('human_review_status')}'"
+                ),
+                previous_state={"human_review_status": before.get("human_review_status")},
+                new_state={"human_review_status": after.get("human_review_status")},
+            )
+
+    def get_ticket_audit_trail(self, ticket_id: int) -> List[Dict[str, Any]]:
+        """Return chronological append-only audit trail events for a ticket."""
+        return self._store.list_ticket_audit_events(ticket_id)
+
+    def get_ticket_explainability(self, ticket_id: int) -> Dict[str, Any]:
+        """Return stored model explanation or build a truthful review/confidence view if deferred."""
+        ticket = self._store.get_ticket(ticket_id)
+        if not ticket:
+            return {}
+        stored = json.loads(ticket.get("explainability_json") or "{}")
+        if stored:
+            return stored
+
+        alts = json.loads(ticket.get("alternative_scores_json") or "[]")
+        all_scores = [(ticket["predicted_category"], float(ticket["category_model_score"]))] + [
+            (item["category"], float(item["model_score"])) for item in alts
+        ]
+        sent_scores = json.loads(ticket.get("sentiment_scores_json") or "{}")
+        model_ids = json.loads(ticket.get("model_ids") or "{}")
+        return generate_classification_explanation(
+            router=self._analyzer._router,
+            message=ticket["original_message"],
+            predicted_category=ticket["predicted_category"],
+            category_model_score=float(ticket["category_model_score"]),
+            alternative_categories=alts,
+            all_scores=all_scores,
+            sentiment=ticket["sentiment"],
+            sentiment_model_score=float(ticket["sentiment_model_score"]),
+            sentiment_scores=sent_scores,
+            human_review_status=ticket["human_review_status"],
+            review_reason=ticket.get("review_reason") or "",
+            priority=ticket.get("original_priority") or ticket["suggested_priority"],
+            priority_review_required=bool(ticket.get("priority_review_required")),
+            priority_review_reason="",
+            classifier_model_id=model_ids.get("classification", CLASSIFIER_MODEL_ID),
+            language_code=ticket.get("detected_language") or "en",
+            run_occlusion=False,
+        )
+
+    def explain_ticket_with_attribution(
+        self, ticket_id: int, actor: str = "agent"
+    ) -> Dict[str, Any]:
+        """Run on-demand model-native span occlusion for a stored ticket and log an audit event."""
+        ticket = self._store.get_ticket(ticket_id)
+        if not ticket:
+            raise ValueError(f"Ticket #{ticket_id} not found.")
+        alts = json.loads(ticket.get("alternative_scores_json") or "[]")
+        all_scores = [(ticket["predicted_category"], float(ticket["category_model_score"]))] + [
+            (item["category"], float(item["model_score"])) for item in alts
+        ]
+        sent_scores = json.loads(ticket.get("sentiment_scores_json") or "{}")
+        model_ids = json.loads(ticket.get("model_ids") or "{}")
+        unc_thresh, hyp_tmpl = self._active_classification_overrides()
+        expl = generate_classification_explanation(
+            router=self._analyzer._router,
+            message=ticket["original_message"],
+            predicted_category=ticket["predicted_category"],
+            category_model_score=float(ticket["category_model_score"]),
+            alternative_categories=alts,
+            all_scores=all_scores,
+            sentiment=ticket["sentiment"],
+            sentiment_model_score=float(ticket["sentiment_model_score"]),
+            sentiment_scores=sent_scores,
+            human_review_status=ticket["human_review_status"],
+            review_reason=ticket.get("review_reason") or "",
+            priority=ticket.get("original_priority") or ticket["suggested_priority"],
+            priority_review_required=bool(ticket.get("priority_review_required")),
+            priority_review_reason="",
+            classifier_model_id=model_ids.get("classification", CLASSIFIER_MODEL_ID),
+            language_code=ticket.get("detected_language") or "en",
+            uncertain_score_threshold=unc_thresh,
+            hypothesis_template=hyp_tmpl,
+            run_occlusion=True,
+        )
+        self._store.set_ticket_explainability(ticket_id, expl)
+        self._store.append_ticket_audit_event(
+            ticket_id=ticket_id,
+            event_type="explainability_generated",
+            actor=actor,
+            summary="Model-native span occlusion attribution computed",
+            details={
+                "attribution_status": expl.get("attribution_status", ""),
+                "supporting_spans_count": len(expl.get("supporting_spans", [])),
+                "model_id": expl.get("model_id", ""),
+            },
+        )
+        return expl
+
     def submit_human_review(
         self,
         ticket_id: int,
@@ -552,6 +960,7 @@ class TicketService:
         ticket_status: Optional[str] = None,
         reviewer_notes: str = "",
         approve_ai: bool = False,
+        actor: str = "agent",
     ) -> Dict[str, Any]:
         """Record a support agent's review decision while preserving original AI predictions."""
         ticket = self._store.get_ticket(ticket_id)
@@ -591,6 +1000,7 @@ class TicketService:
         if ticket_status:
             updates["ticket_status"] = ticket_status
 
+        prev_status = ticket["ticket_status"]
         self._store.update_ticket_fields(ticket_id, updates)
         self._store.record_feedback(
             {
@@ -607,19 +1017,146 @@ class TicketService:
                 "review_outcome": outcome,
             }
         )
-        return self._store.get_ticket(ticket_id) or ticket
+        updated_ticket = self._store.get_ticket(ticket_id) or ticket
+        self._record_ticket_change_audit_events(
+            ticket_id=ticket_id,
+            before=ticket,
+            after=updated_ticket,
+            actor=actor,
+            reviewer_notes=cleaned_notes,
+            review_outcome=outcome,
+        )
+        self._emit_status_changed_webhook(ticket_id, prev_status, updated_ticket)
+        return updated_ticket
 
-    def update_ticket_status(self, ticket_id: int, status: str) -> bool:
+    def update_ticket_status(
+        self, ticket_id: int, status: str, actor: str = "agent"
+    ) -> bool:
         """Update ticket status (New, In Progress, Resolved)."""
-        return self._store.update_ticket_fields(ticket_id, {"ticket_status": status})
+        if status not in TICKET_STATUSES:
+            raise ValueError(f"Invalid ticket status: {status}")
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        prev_status = existing["ticket_status"]
+        changed = self._store.update_ticket_fields(ticket_id, {"ticket_status": status})
+        if changed:
+            updated_ticket = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=updated_ticket, actor=actor
+            )
+            self._emit_status_changed_webhook(
+                ticket_id, prev_status, updated_ticket
+            )
+        return changed
 
-    def update_department(self, ticket_id: int, department: str) -> bool:
+    def patch_ticket(
+        self,
+        ticket_id: int,
+        ticket_status: Optional[str] = None,
+        assigned_department: Optional[str] = None,
+        suggested_priority: Optional[str] = None,
+        final_category: Optional[str] = None,
+        human_review_status: Optional[str] = None,
+        escalation_status: Optional[str] = None,
+        reviewer_notes: Optional[str] = None,
+        approve_ai: bool = False,
+        actor: str = "system:rest_api",
+    ) -> Optional[Dict[str, Any]]:
+        """Validate and apply partial ticket updates safely via REST API."""
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return None
+
+        valid_depts = set(DEPARTMENT_MAP.values())
+        if ticket_status is not None and ticket_status not in TICKET_STATUSES:
+            raise ValueError(f"Invalid ticket_status: {ticket_status}")
+        if assigned_department is not None and assigned_department not in valid_depts:
+            raise ValueError(f"Invalid assigned_department: {assigned_department}")
+        if suggested_priority is not None and suggested_priority not in PRIORITY_LEVELS:
+            raise ValueError(f"Invalid suggested_priority: {suggested_priority}")
+        if final_category is not None and final_category not in ALL_CATEGORIES:
+            raise ValueError(f"Invalid final_category: {final_category}")
+        if human_review_status is not None and human_review_status not in HUMAN_REVIEW_STATUSES:
+            raise ValueError(f"Invalid human_review_status: {human_review_status}")
+        if escalation_status is not None and escalation_status not in ESCALATION_STATUSES:
+            raise ValueError(f"Invalid escalation_status: {escalation_status}")
+
+        if approve_ai or reviewer_notes is not None or final_category is not None:
+            updated = self.submit_human_review(
+                ticket_id=ticket_id,
+                final_category=final_category,
+                final_department=assigned_department,
+                final_priority=suggested_priority,
+                ticket_status=ticket_status,
+                reviewer_notes=reviewer_notes or existing.get("reviewer_notes", ""),
+                approve_ai=approve_ai,
+                actor=actor,
+            )
+            if escalation_status is not None:
+                self.escalate_ticket(
+                    ticket_id, escalation_status=escalation_status, actor=actor
+                )
+                updated = self._store.get_ticket(ticket_id) or updated
+            return updated
+
+        updates: Dict[str, Any] = {}
+        if ticket_status is not None:
+            updates["ticket_status"] = ticket_status
+        if assigned_department is not None:
+            updates["assigned_department"] = assigned_department
+        if suggested_priority is not None:
+            updates["suggested_priority"] = suggested_priority
+        if human_review_status is not None:
+            updates["human_review_status"] = human_review_status
+        if escalation_status is not None:
+            updates["escalation_status"] = escalation_status
+
+        if not updates:
+            return existing
+
+        prev_status = existing["ticket_status"]
+        self._store.update_ticket_fields(ticket_id, updates)
+        updated_ticket = self._store.get_ticket(ticket_id) or existing
+        self._record_ticket_change_audit_events(
+            ticket_id=ticket_id, before=existing, after=updated_ticket, actor=actor
+        )
+        self._emit_status_changed_webhook(ticket_id, prev_status, updated_ticket)
+        return updated_ticket
+
+    def update_department(
+        self, ticket_id: int, department: str, actor: str = "agent"
+    ) -> bool:
         """Update assigned department without overwriting original_department."""
-        return self._store.update_ticket_fields(ticket_id, {"assigned_department": department})
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        changed = self._store.update_ticket_fields(
+            ticket_id, {"assigned_department": department}
+        )
+        if changed:
+            after = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=after, actor=actor
+            )
+        return changed
 
-    def update_priority(self, ticket_id: int, priority: str) -> bool:
+    def update_priority(
+        self, ticket_id: int, priority: str, actor: str = "agent"
+    ) -> bool:
         """Update suggested priority without overwriting original_priority."""
-        return self._store.update_ticket_fields(ticket_id, {"suggested_priority": priority})
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        changed = self._store.update_ticket_fields(
+            ticket_id, {"suggested_priority": priority}
+        )
+        if changed:
+            after = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=after, actor=actor
+            )
+        return changed
 
     def get_sla_targets(self) -> Dict[str, float]:
         """Return configured SLA response-time targets in hours."""
@@ -648,30 +1185,83 @@ class TicketService:
         )
 
     def mark_ticket_responded(
-        self, ticket_id: int, ticket_status: str = "In Progress"
+        self, ticket_id: int, ticket_status: str = "In Progress", actor: str = "agent"
     ) -> bool:
         """Stamp first response timestamp so the ticket leaves awaiting-response state."""
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        prev_status = existing["ticket_status"]
         now_str = format_utc_timestamp(datetime.now(timezone.utc))
-        return self._store.update_ticket_fields(
+        changed = self._store.update_ticket_fields(
             ticket_id,
             {"responded_at": now_str, "ticket_status": ticket_status},
         )
+        if changed:
+            updated_ticket = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=updated_ticket, actor=actor
+            )
+            self._emit_status_changed_webhook(
+                ticket_id, prev_status, updated_ticket
+            )
+        return changed
+
+    def list_webhook_deliveries(
+        self, ticket_id: Optional[int] = None, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        """List outgoing webhook delivery logs recorded in SQLite."""
+        return self._store.list_webhook_deliveries(ticket_id=ticket_id, limit=limit)
+
+    def get_health_status(self) -> Dict[str, Any]:
+        """Return live DB connectivity, registered model counts, and ticket count."""
+        db_ok = self._store.ping()
+        models = self.get_registered_models(include_experimental=False)
+        loaded_count = sum(1 for m in models if m["status"] == "Loaded")
+        return {
+            "status": "healthy" if db_ok else "degraded",
+            "database": "connected" if db_ok else "unavailable",
+            "loaded_models": loaded_count,
+            "total_registered_models": len(models),
+            "tickets_count": len(self._store.list_tickets()),
+            "cuda_available": self._manager.is_cuda_available(),
+        }
 
     def escalate_ticket(
-        self, ticket_id: int, escalation_status: str = "Escalated"
+        self, ticket_id: int, escalation_status: str = "Escalated", actor: str = "agent"
     ) -> bool:
         """Update a ticket's SLA escalation status safely."""
         if escalation_status not in ESCALATION_STATUSES:
             raise ValueError(f"Invalid escalation status: {escalation_status}")
-        return self._store.update_ticket_fields(
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        changed = self._store.update_ticket_fields(
             ticket_id, {"escalation_status": escalation_status}
         )
+        if changed:
+            after = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=after, actor=actor
+            )
+        return changed
 
-    def update_human_review_status(self, ticket_id: int, review_status: str) -> bool:
+    def update_human_review_status(
+        self, ticket_id: int, review_status: str, actor: str = "agent"
+    ) -> bool:
         """Update human review status."""
-        return self._store.update_ticket_fields(
+        existing = self._store.get_ticket(ticket_id)
+        if not existing:
+            return False
+        changed = self._store.update_ticket_fields(
             ticket_id, {"human_review_status": review_status}
         )
+        if changed:
+            after = self._store.get_ticket(ticket_id) or existing
+            self._record_ticket_change_audit_events(
+                ticket_id=ticket_id, before=existing, after=after, actor=actor
+            )
+        return changed
 
     def get_registered_models(self, include_experimental: bool = False) -> List[Dict[str, Any]]:
         """Return live state for registered models in ModelManager."""
@@ -728,14 +1318,159 @@ class TicketService:
         }
 
     def load_registered_model(self, key: str) -> Dict[str, Any]:
-        """Warm up / load a specific model into memory."""
+        """Warm up / load a specific model into memory and persist its immutable revision."""
         entry = self._manager.load_model(key)
+        if getattr(entry, "resolved_revision", ""):
+            self._store.update_active_resolved_revision(key, entry.resolved_revision)
         return {
             "key": entry.key,
             "model_id": entry.model_id,
+            "requested_revision": getattr(entry, "requested_revision", "main"),
+            "resolved_revision": getattr(entry, "resolved_revision", ""),
             "device": entry.device,
             "load_time_ms": entry.load_time_ms,
         }
+
+    # --- Advanced Model Versioning & Regression Gate ---
+
+    def list_model_versions(
+        self, model_key: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List active, candidate, archived, and rejected model versions from SQLite."""
+        return self._store.list_model_versions(model_key=model_key)
+
+    def register_candidate_version(
+        self,
+        model_key: str,
+        model_id: str,
+        revision: str = "main",
+        version_label: str = "",
+        uncertain_score_threshold: Optional[float] = None,
+        hypothesis_template: Optional[str] = None,
+        regression_report_id: Optional[int] = None,
+    ) -> int:
+        """Register a candidate configuration without automatically changing the active model."""
+        active_models = {m["key"]: m for m in self._manager.list_models(include_experimental=False)}
+        if model_key not in active_models:
+            raise KeyError(f"Unknown production model slot '{model_key}'.")
+
+        task = active_models[model_key]["task"]
+        cleaned_id = self._manager.validate_model_spec(model_id, task)
+        self._manager.check_experimental_resources(cleaned_id)
+        req_rev = (revision or "main").strip() or "main"
+        res_rev = resolve_hf_commit_revision(cleaned_id, req_rev)
+
+        snap, cfg_hash = build_inference_config_snapshot(
+            language_code="en",
+            model_revisions={
+                model_key: {
+                    "model_id": cleaned_id,
+                    "requested_revision": req_rev,
+                    "resolved_revision": res_rev,
+                }
+            },
+            sla_targets=self.get_sla_targets(),
+            uncertain_score_threshold=uncertain_score_threshold,
+            **({"hypothesis_template": hypothesis_template} if hypothesis_template else {}),
+        )
+        label = version_label.strip() or f"cand-{cleaned_id.split('/')[-1]}-{res_rev[:7]}"
+        return self._store.create_model_version(
+            model_key=model_key,
+            version_label=label,
+            model_id=cleaned_id,
+            requested_revision=req_rev,
+            resolved_revision=res_rev,
+            task=task,
+            config_snapshot=snap,
+            config_hash=cfg_hash,
+            status="CANDIDATE",
+            regression_report_id=regression_report_id,
+        )
+
+    def run_regression_evaluation(
+        self,
+        baseline_spec: ModelConfigSpec,
+        candidate_spec: ModelConfigSpec,
+        dataset: List[Any],
+        dataset_name: str = "Evaluation Dataset",
+        device_preference: str = "cpu",
+        measure_cold_start: bool = True,
+        progress_callback: Optional[Callable[[str], None]] = None,
+    ) -> RegressionEvaluationReport:
+        """Compare two configurations, check regressions, persist report, and never auto-promote."""
+        return evaluate_model_configurations(
+            manager=self._manager,
+            baseline_spec=baseline_spec,
+            candidate_spec=candidate_spec,
+            dataset=dataset,
+            dataset_name=dataset_name,
+            device_preference=device_preference,
+            measure_cold_start=measure_cold_start,
+            store=self._store,
+            progress_callback=progress_callback,
+        )
+
+    def list_regression_reports(self, limit: int = 30) -> List[Dict[str, Any]]:
+        """List stored automated regression evaluation reports."""
+        return self._store.list_regression_reports(limit=limit)
+
+    def get_regression_report(self, report_id: int) -> Optional[Dict[str, Any]]:
+        """Retrieve a single stored regression evaluation report."""
+        return self._store.get_regression_report(report_id)
+
+    def approve_and_promote_version(
+        self,
+        version_id: int,
+        approver: str,
+        approval_note: str = "",
+        approved: bool = False,
+        acknowledge_regression: bool = False,
+        regression_report_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Explicit human approval gate to archive current ACTIVE version and promote candidate."""
+        if not approved:
+            raise PermissionError("Explicit approval (approved=True) is required to promote a model version.")
+        clean_approver = (approver or "").strip()
+        if not clean_approver:
+            raise ValueError("Approver identifier is required for auditability.")
+
+        ver = self._store.get_model_version(version_id)
+        if not ver:
+            raise ValueError(f"Model version #{version_id} not found.")
+
+        rep_id = regression_report_id if regression_report_id is not None else ver.get("regression_report_id")
+        if rep_id is not None:
+            report = self._store.get_regression_report(int(rep_id))
+            if report and int(report.get("has_regression") or 0) == 1 and not acknowledge_regression:
+                raise ValueError(
+                    "Regression warning detected in evaluation report: acknowledge_regression=True "
+                    "is required before promoting a lower-scoring or slower version."
+                )
+
+        promoted = self._store.promote_model_version(
+            version_id=version_id,
+            approved_by=clean_approver,
+            approval_note=approval_note.strip(),
+            regression_report_id=rep_id,
+        )
+        if hasattr(self._manager, "set_active_model_version"):
+            self._manager.set_active_model_version(
+                key=promoted["model_key"],
+                model_id=promoted["model_id"],
+                requested_revision=promoted["requested_revision"],
+                resolved_revision=promoted.get("resolved_revision", ""),
+                version_label=promoted["version_label"],
+            )
+        return promoted
+
+    def reject_candidate_version(
+        self, version_id: int, rejected_by: str, reason: str = ""
+    ) -> bool:
+        """Mark a candidate model version rejected cleanly without affecting production."""
+        clean_user = (rejected_by or "").strip()
+        if not clean_user:
+            raise ValueError("Reviewer name is required.")
+        return self._store.reject_model_version(version_id, clean_user, reason.strip())
 
     def unload_registered_model(self, key: str) -> None:
         """Unload a specific model from cache."""
@@ -856,3 +1591,83 @@ class TicketService:
             "most_corrected_categories": most_corrected,
             "top_departments": top_departments,
         }
+
+    # --- Bulk CSV Upload & Batch Processing ---
+
+    def inspect_bulk_csv(self, filename: str, raw_bytes: bytes) -> BulkCSVSpec:
+        """Validate uploaded CSV structure, columns, size, and row limits."""
+        return inspect_bulk_csv(filename=filename, raw_bytes=raw_bytes)
+
+    def process_bulk_csv(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        batch_size: int = BULK_DEFAULT_BATCH_SIZE,
+        translate_to_english: bool = False,
+        progress_callback: Optional[Callable[[BulkProgressSnapshot], None]] = None,
+    ) -> BulkProcessingResult:
+        """Run batched AI triage over CSV rows reusing cached models and atomic transactions."""
+        spec = self.inspect_bulk_csv(filename=filename, raw_bytes=raw_bytes)
+        return run_bulk_processing(
+            spec=spec,
+            analyzer=self._analyzer,
+            store=self._store,
+            batch_size=batch_size,
+            translate_to_english=translate_to_english,
+            progress_callback=progress_callback,
+        )
+
+    def list_bulk_batches(self, limit: int = 25) -> List[Dict[str, Any]]:
+        """List historical bulk CSV processing runs stored in SQLite."""
+        return self._store.list_bulk_batches(limit=limit)
+
+    def submit_bulk_job(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        batch_size: int = BULK_DEFAULT_BATCH_SIZE,
+        translate_to_english: bool = False,
+    ) -> Dict[str, Any]:
+        """Queue a validated CSV batch job in the background without blocking callers."""
+        return self._bulk_jobs.submit_job(
+            filename=filename,
+            raw_bytes=raw_bytes,
+            batch_size=batch_size,
+            translate_to_english=translate_to_english,
+        )
+
+    def get_bulk_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Return live state and progress counters for a single background bulk job."""
+        return self._bulk_jobs.get_job(job_id)
+
+    def list_bulk_jobs(
+        self, limit: int = 25, status: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """List background bulk jobs ordered newest-first."""
+        return self._bulk_jobs.list_jobs(limit=limit, status=status)
+
+    def get_bulk_job_details(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Return full job progress, processed/failed/skipped rows, and distributions."""
+        return self._bulk_jobs.get_job_details(job_id)
+
+    def cancel_bulk_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Cooperatively cancel a queued or running background bulk job."""
+        return self._bulk_jobs.cancel_job(job_id)
+
+    def retry_bulk_job_failed_rows(self, job_id: str) -> Dict[str, Any]:
+        """Re-enqueue only failed/cancelled rows for a job without duplicating successes."""
+        return self._bulk_jobs.retry_failed_rows(job_id)
+
+    def export_bulk_job_csv(self, job_id: str) -> bytes:
+        """Export completed predictions for a bulk job as UTF-8 CSV bytes."""
+        return self._bulk_jobs.export_job_csv_bytes(job_id)
+
+    def wait_for_bulk_job(
+        self, job_id: str, timeout: Optional[float] = 30.0
+    ) -> Optional[Dict[str, Any]]:
+        """Block until a background bulk job finishes (helper for tests/CLI)."""
+        return self._bulk_jobs.wait_for_job(job_id, timeout=timeout)
+
+    def shutdown_bulk_jobs(self, wait: bool = True) -> None:
+        """Shut down background bulk worker threads cleanly."""
+        self._bulk_jobs.shutdown(wait=wait)

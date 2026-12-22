@@ -18,6 +18,8 @@ from ui.components import (
     escalation_tone,
     get_ticket_service,
     priority_tone,
+    render_audit_timeline_panel,
+    render_explainability_panel,
     render_html,
     render_kb_solutions_panel,
     render_page_header,
@@ -422,3 +424,22 @@ def render() -> None:
 
     kb_res = service.retrieve_kb_for_ticket(ticket)
     render_kb_solutions_panel(kb_res, key_prefix=f"queue_{ticket['id']}")
+
+    # --- Model-Native AI Explainability & Append-Only Chronological Audit Trail ---
+    expl = service.get_ticket_explainability(ticket["id"])
+    render_explainability_panel(expl, key_prefix=f"queue_expl_{ticket['id']}")
+    if expl.get("attribution_status") == "deferred":
+        if st.button(
+            "Run Model-Native Span Attribution →",
+            key=f"queue_run_attr_{ticket['id']}",
+            type="secondary",
+        ):
+            with st.spinner("Measuring span-level occlusion attribution against active model..."):
+                service.explain_ticket_with_attribution(ticket["id"], actor="agent")
+            st.session_state["queue_flash"] = (
+                f"Computed model-native span attribution for Ticket #{ticket['id']}."
+            )
+            st.rerun()
+
+    audit_events = service.get_ticket_audit_trail(ticket["id"])
+    render_audit_timeline_panel(audit_events, ticket_id=ticket["id"], expanded=True)

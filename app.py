@@ -10,6 +10,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from ui import (
+    bulk_upload,
     dashboard,
     knowledge_base_page,
     model_lab,
@@ -33,6 +34,7 @@ st.markdown(SWAPDEL_CSS, unsafe_allow_html=True)
 PAGE_RENDERERS = {
     "Overview": dashboard.render,
     "New Ticket": new_ticket.render,
+    "Bulk Upload": bulk_upload.render,
     "Ticket Queue": ticket_queue.render,
     "Knowledge Base": knowledge_base_page.render,
     "Model Registry": model_registry_page.render,

@@ -14,6 +14,13 @@ data/*.db
 *.sqlite
 *.sqlite3
 
+# Runtime logs, temp exports, and generated artifacts
+*.log
+exports/
+tmp/
+evaluation/*.csv
+evaluation/outputs/
+
 # Local model caches
 .cache/
 huggingface_cache/

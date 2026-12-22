@@ -11,6 +11,7 @@ from services.ticket_service import TicketService
 NAV_PAGES = [
     "Overview",
     "New Ticket",
+    "Bulk Upload",
     "Ticket Queue",
     "Knowledge Base",
     "Model Registry",
@@ -335,6 +336,195 @@ def render_analysis_result(
             </div>
             """
         )
+
+    if getattr(analysis, "explainability", None):
+        render_explainability_panel(
+            analysis.explainability, key_prefix=f"analysis_{ticket_id}"
+        )
+
+
+def _audit_event_tone(event_type: str) -> str:
+    return {
+        "ticket_created": "blue",
+        "ai_prediction_recorded": "blue",
+        "department_assigned": "green",
+        "review_decision": "green",
+        "human_correction": "amber",
+        "department_changed": "amber",
+        "priority_changed": "amber",
+        "escalation_changed": "red",
+        "status_changed": "gray",
+        "response_recorded": "green",
+        "duplicate_relation_updated": "gray",
+        "explainability_generated": "blue",
+    }.get(event_type, "gray")
+
+
+def _format_audit_state_dict(state: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for key, val in state.items():
+        if val is None or val == "" or val == [] or val == {}:
+            continue
+        if isinstance(val, (dict, list)):
+            continue
+        parts.append(f"{key}={val}")
+    return ", ".join(parts)
+
+
+def render_explainability_panel(
+    explainability: Optional[Dict[str, Any]], key_prefix: str = "expl"
+) -> None:
+    """Render model-native supporting text spans, scores, alternatives, and review logic."""
+    if not explainability:
+        return
+
+    pred_cat = str(explainability.get("predicted_category") or "")
+    explained_cat = str(explainability.get("explained_candidate_category") or pred_cat)
+    cat_score = float(explainability.get("category_model_score") or 0.0)
+    conf = explainability.get("confidence") or {}
+    margin = float(conf.get("top2_margin") or 0.0)
+    model_id = str(explainability.get("model_id") or "")
+    attr_note = str(explainability.get("attribution_note") or "")
+    attr_time = float(explainability.get("attribution_time_ms") or 0.0)
+    supporting = explainability.get("supporting_spans") or []
+    all_spans = explainability.get("all_span_attributions") or []
+    alts = explainability.get("alternative_categories") or []
+    rev_expl = explainability.get("review_explanation") or {}
+
+    st.markdown(
+        '<div class="section-kicker">AI Explainability &amp; Human-Review Decision</div>',
+        unsafe_allow_html=True,
+    )
+
+    alt_badges = " ".join(
+        badge_html(f"{item['category']}: {float(item['model_score']):.3f}", "gray")
+        for item in alts[:5]
+    )
+    spans_html = ""
+    if supporting:
+        span_items = "".join(
+            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;'
+            f'padding:0.45rem 0.65rem;margin-top:0.35rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
+            f'<span style="font-size:0.88rem;color:#0F172A;">&ldquo;{html.escape(str(sp["text"]))}&rdquo;</span>'
+            f'<span class="pill pill-blue">score drop -{float(sp["score_drop"]):.3f} (without span: {float(sp["ablated_score"]):.3f})</span>'
+            f'</div>'
+            for sp in supporting
+        )
+        spans_html = f'<div style="margin-top:0.65rem;"><div class="saas-label">Supporting Text (Model-Native Occlusion)</div>{span_items}</div>'
+    else:
+        spans_html = (
+            f'<div class="saas-meta" style="margin-top:0.6rem;padding:0.55rem 0.7rem;'
+            f'background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
+            f'{html.escape(attr_note or "No span attribution data recorded.")}</div>'
+        )
+
+    render_html(
+        f"""
+        <div class="saas-card" style="padding:1rem 1.25rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                <div>
+                    <div class="saas-label">Model Attribution &amp; Confidence</div>
+                    <div style="font-weight:600;font-size:0.98rem;color:#0F172A;">
+                        {html.escape(pred_cat)} (score {cat_score:.3f} · top-2 margin {margin:.3f})
+                    </div>
+                    <div class="saas-meta">Candidate measured: <strong>{html.escape(explained_cat)}</strong> &middot; Model: <code>{html.escape(model_id)}</code> &middot; Occlusion time: {attr_time:.1f} ms</div>
+                </div>
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                    {badge_html("Leave-One-Span-Out Occlusion", "blue")}
+                </div>
+            </div>
+            <div style="margin-top:0.55rem;">
+                <span class="saas-meta"><strong>Alternative categories (uncalibrated):</strong></span>
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.3rem;">{alt_badges or '<span class="saas-meta">None</span>'}</div>
+            </div>
+            {spans_html}
+        </div>
+        """
+    )
+
+    if supporting and attr_note:
+        st.caption(attr_note)
+
+    checks = rev_expl.get("checks") or []
+    if checks:
+        check_rows_html = "".join(
+            f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;'
+            f'padding:0.4rem 0;border-bottom:1px solid #F1F5F9;">'
+            f'<div><strong style="font-size:0.86rem;color:#0F172A;">{html.escape(str(chk["rule"]))}:</strong> '
+            f'<span class="saas-meta">{html.escape(str(chk["detail"]))}</span></div>'
+            f'<div>{badge_html(str(chk["status"]), "amber" if "Flag" in str(chk["status"]) or "Review" in str(chk["status"]) else "green")}</div>'
+            f'</div>'
+            for chk in checks
+        )
+        decision = str(rev_expl.get("decision") or "")
+        dec_tone = "amber" if decision == "NEEDS_REVIEW" else "green"
+        render_html(
+            f"""
+            <div class="saas-card" style="padding:0.95rem 1.25rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.4rem;">
+                    <div class="saas-label">Human-Review Gate Explanation</div>
+                    {badge_html(decision or "Evaluated", dec_tone)}
+                </div>
+                <div class="saas-meta" style="margin-bottom:0.45rem;">{html.escape(str(rev_expl.get("summary") or ""))}</div>
+                {check_rows_html}
+            </div>
+            """
+        )
+
+    if all_spans:
+        with st.expander("Inspect all measured occlusion spans", expanded=False):
+            for sp in all_spans:
+                st.write(
+                    f"- `{sp['text']}` -> impact **{sp['impact']}** "
+                    f"(drop `{float(sp['score_drop']):+.4f}`, ablated score `{float(sp['ablated_score']):.4f}`)"
+                )
+
+
+def render_audit_timeline_panel(
+    audit_events: List[Dict[str, Any]],
+    ticket_id: int,
+    expanded: bool = False,
+) -> None:
+    """Render chronological append-only AI and human actions in an expandable timeline."""
+    with st.expander(
+        f"Ticket #{ticket_id} Activity & Audit Timeline ({len(audit_events)} chronological events)",
+        expanded=expanded,
+    ):
+        if not audit_events:
+            st.caption("No historical audit events recorded yet for this ticket.")
+            return
+
+        for idx, ev in enumerate(audit_events, start=1):
+            ev_type = str(ev.get("event_type") or "event")
+            actor = str(ev.get("actor") or "system")
+            ts = str(ev.get("created_at") or "")
+            summary = str(ev.get("summary") or "")
+            prev_str = _format_audit_state_dict(ev.get("previous_state") or {})
+            new_str = _format_audit_state_dict(ev.get("new_state") or {})
+            diff_html = ""
+            if prev_str or new_str:
+                diff_html = (
+                    f'<div class="saas-meta" style="margin-top:0.3rem;">'
+                    + (f'<strong>Previous:</strong> <code>{html.escape(prev_str)}</code> &rarr; ' if prev_str else "")
+                    + (f'<strong>Recorded:</strong> <code>{html.escape(new_str)}</code>' if new_str else "")
+                    + '</div>'
+                )
+            render_html(
+                f"""
+                <div class="saas-card" style="padding:0.75rem 1rem;margin-bottom:0.45rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                            <span class="saas-label">#{idx}</span>
+                            {badge_html(ev_type, _audit_event_tone(ev_type))}
+                            {badge_html(f"Actor: {actor}", "gray")}
+                        </div>
+                        <span class="saas-meta"><code>{html.escape(ts)} UTC</code></span>
+                    </div>
+                    <div style="margin-top:0.35rem;font-size:0.9rem;color:#0F172A;">{html.escape(summary)}</div>
+                    {diff_html}
+                </div>
+                """
+            )
 
 
 def render_similar_tickets_panel(

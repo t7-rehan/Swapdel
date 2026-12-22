@@ -20,13 +20,47 @@ def render() -> None:
     if flash := st.session_state.pop("kb_flash", None):
         st.success(flash)
 
-    is_authorized = st.toggle(
-        "Authorized KB Editor Mode (required to upload, delete, or re-index)",
-        value=True,
-        key="kb_authorized_toggle",
-    )
-    if not is_authorized:
-        st.info("Read-only mode active. Enable **Authorized KB Editor Mode** above to modify Knowledge Base documents.")
+    kb_token = st.session_state.get("kb_admin_token", "")
+    sec = service.get_kb_security_status(auth_token=kb_token)
+
+    if sec["auth_configured"]:
+        with st.container(border=True):
+            st.markdown("**Knowledge Base Admin Authentication**")
+            c_key, c_btn = st.columns([3, 1])
+            entered = c_key.text_input(
+                "KB Admin Key (`SWAPDEL_KB_ADMIN_KEY`)",
+                value=kb_token,
+                type="password",
+                placeholder="Enter KB admin credential...",
+                key="kb_admin_key_input",
+            )
+            if sec["authenticated"]:
+                if c_btn.button("Lock Session", type="secondary", width="stretch", key="kb_lock_btn"):
+                    st.session_state["kb_admin_token"] = ""
+                    st.rerun()
+                st.success("Authenticated via `SWAPDEL_KB_ADMIN_KEY`. Write actions unlocked for this session.")
+            else:
+                if c_btn.button("Authenticate", type="primary", width="stretch", key="kb_auth_btn"):
+                    if service.get_kb_security_status(auth_token=entered)["authenticated"]:
+                        st.session_state["kb_admin_token"] = entered
+                        st.rerun()
+                    else:
+                        st.error("Invalid KB admin key.")
+                st.info("Read-only mode active until a valid `SWAPDEL_KB_ADMIN_KEY` credential is entered.")
+    elif sec["is_public"]:
+        st.error(
+            "Hosted/public deployment detected without `SWAPDEL_KB_ADMIN_KEY` configured. "
+            "Knowledge Base uploads, deletions, and re-indexing are disabled (fail-closed)."
+        )
+    else:
+        st.warning(
+            "**Local-Only Development Mode:** `SWAPDEL_KB_ADMIN_KEY` is not configured. "
+            "Edits are permitted locally on this workstation without authentication. Set `SWAPDEL_KB_ADMIN_KEY` "
+            "(or `SWAPDEL_DEPLOYMENT_ENV=production`) before exposing this workspace on any network."
+        )
+
+    can_edit = sec["can_edit"]
+    active_token = st.session_state.get("kb_admin_token") if sec["auth_configured"] else None
 
     docs = service.list_kb_documents()
     total_chunks = sum(int(d.get("chunk_count") or 0) for d in docs)
@@ -61,21 +95,21 @@ def render() -> None:
             uploaded = st.file_uploader(
                 "Choose TXT, Markdown, or CSV FAQ file",
                 type=["txt", "md", "markdown", "csv"],
-                disabled=not is_authorized,
+                disabled=not can_edit,
                 key="kb_file_uploader",
             )
             upload_cat = st.selectbox(
                 "Default Category (used for TXT/MD or CSV rows without category)",
                 ALL_CATEGORIES,
                 index=ALL_CATEGORIES.index("General Inquiry"),
-                disabled=not is_authorized,
+                disabled=not can_edit,
                 key="kb_upload_category",
             )
 
             if st.button(
                 "Upload & Index Document",
                 type="primary",
-                disabled=(not is_authorized or uploaded is None),
+                disabled=(not can_edit or uploaded is None),
                 width="stretch",
                 key="kb_upload_btn",
             ):
@@ -85,7 +119,8 @@ def render() -> None:
                             filename=uploaded.name,
                             raw_bytes=uploaded.getvalue(),
                             default_category=upload_cat,
-                            is_authorized=is_authorized,
+                            is_authorized=can_edit,
+                            auth_token=active_token,
                         )
                     st.session_state["kb_flash"] = (
                         f"Indexed {len(doc_ids)} document(s) from '{uploaded.name}'."
@@ -103,13 +138,15 @@ def render() -> None:
             if st.button(
                 "Re-index All Documents",
                 type="secondary",
-                disabled=(not is_authorized or not docs),
+                disabled=(not can_edit or not docs),
                 width="stretch",
                 key="kb_reindex_btn",
             ):
                 try:
                     with st.spinner("Regenerating all Knowledge Base embeddings..."):
-                        count = service.reindex_kb(is_authorized=is_authorized)
+                        count = service.reindex_kb(
+                            is_authorized=can_edit, auth_token=active_token
+                        )
                     st.session_state["kb_flash"] = f"Re-indexed {count} document(s)."
                     st.rerun()
                 except Exception as exc:
@@ -119,13 +156,15 @@ def render() -> None:
             if st.button(
                 "Load Sample Support KB (6 FAQs)",
                 type="secondary",
-                disabled=not is_authorized,
+                disabled=not can_edit,
                 width="stretch",
                 key="kb_seed_sample_btn",
             ):
                 try:
                     with st.spinner("Indexing sample support FAQs..."):
-                        ids = service.seed_sample_kb(is_authorized=is_authorized)
+                        ids = service.seed_sample_kb(
+                            is_authorized=can_edit, auth_token=active_token
+                        )
                     st.session_state["kb_flash"] = (
                         f"Indexed {len(ids)} sample FAQ document(s) for testing."
                     )
@@ -181,11 +220,13 @@ def render() -> None:
             if st.button(
                 "Delete Document",
                 type="secondary",
-                disabled=not is_authorized,
+                disabled=not can_edit,
                 width="stretch",
                 key=f"kb_del_{selected_doc_id}",
             ):
-                service.delete_kb_document(selected_doc_id, is_authorized=is_authorized)
+                service.delete_kb_document(
+                    selected_doc_id, is_authorized=can_edit, auth_token=active_token
+                )
                 st.session_state["kb_flash"] = (
                     f"Deleted KB Document #{selected_doc_id} ('{doc['title']}')."
                 )

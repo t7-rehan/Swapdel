@@ -1,7 +1,8 @@
-"""Model Registry page: manage cached Hugging Face models, devices, and init times."""
+"""Model Registry page: manage cached Hugging Face models, revisions, version history, and promotion."""
 
 import html
 
+import pandas as pd
 import streamlit as st
 
 from ui.components import badge_html, get_ticket_service, render_html, render_page_header
@@ -45,6 +46,11 @@ def render() -> None:
                         </div>
                         <div class="saas-value">{html.escape(model['display_name'])}</div>
                         <div class="saas-meta" style="margin-top:0.35rem;"><code>{html.escape(model['model_id'])}</code></div>
+                        <div class="saas-meta" style="margin-top:0.25rem;">
+                            Version: <strong>{html.escape(str(model.get('version_label') or 'v1.0'))}</strong> &middot;
+                            Ref: <code>{html.escape(str(model.get('requested_revision') or 'main'))}</code> &middot;
+                            SHA: <code>{html.escape(str(model.get('resolved_revision') or 'unpinned')[:12])}</code>
+                        </div>
                         <p style="color:#475569; font-size:0.88rem; line-height:1.55; margin:0.7rem 0 0.85rem 0; min-height:66px;">
                             {html.escape(model['description'])}
                         </p>
@@ -97,3 +103,103 @@ def render() -> None:
         service.clear_model_cache()
         st.session_state["registry_flash"] = "All cached models unloaded."
         st.rerun()
+
+    st.markdown('<div class="section-kicker">Model Version Registry &amp; Historical Audit</div>', unsafe_allow_html=True)
+    versions = service.list_model_versions()
+    if versions:
+        v_df = pd.DataFrame(versions)[
+            [
+                "id",
+                "model_key",
+                "version_label",
+                "model_id",
+                "requested_revision",
+                "resolved_revision",
+                "config_hash",
+                "status",
+                "approved_by",
+                "activated_at",
+                "retired_at",
+            ]
+        ].rename(
+            columns={
+                "id": "Ver ID",
+                "model_key": "Slot",
+                "version_label": "Version",
+                "model_id": "Model ID",
+                "requested_revision": "Ref",
+                "resolved_revision": "Immutable Revision",
+                "config_hash": "Config Hash",
+                "status": "Status",
+                "approved_by": "Approved By",
+                "activated_at": "Activated",
+                "retired_at": "Retired",
+            }
+        )
+        v_df["Immutable Revision"] = v_df["Immutable Revision"].map(
+            lambda s: str(s)[:12] if s else "—"
+        )
+        v_df["Config Hash"] = v_df["Config Hash"].map(lambda s: str(s)[:12] if s else "—")
+        st.dataframe(v_df, width="stretch", hide_index=True)
+
+        candidates = [v for v in versions if v["status"] == "CANDIDATE"]
+        if candidates:
+            with st.container(border=True):
+                st.markdown("**Pending Candidate Promotion Gate (Manual Approval Required)**")
+                cand_opts = {int(c["id"]): c for c in candidates}
+                sel_id = st.selectbox(
+                    "Select Candidate Version",
+                    list(cand_opts.keys()),
+                    format_func=lambda vid: (
+                        f"#{vid} — {cand_opts[vid]['model_key']} · {cand_opts[vid]['version_label']} "
+                        f"({cand_opts[vid]['model_id']})"
+                    ),
+                    key="reg_cand_select",
+                )
+                sel_cand = cand_opts[sel_id]
+                rep = (
+                    service.get_regression_report(int(sel_cand["regression_report_id"]))
+                    if sel_cand.get("regression_report_id")
+                    else None
+                )
+                has_reg = bool(rep and int(rep.get("has_regression") or 0) == 1)
+                if has_reg:
+                    st.warning(
+                        f"Linked regression report #{rep['id']} detected worse Macro F1/Accuracy/Latency "
+                        f"(Macro F1 delta: {rep['macro_f1_delta']:+.4f}, Accuracy delta: {rep['accuracy_delta']:+.4f})."
+                    )
+
+                p_c1, p_c2 = st.columns(2)
+                approver_name = p_c1.text_input("Approver Name", key="reg_approver")
+                approval_note = p_c2.text_input("Approval / Rejection Note", key="reg_note")
+                ack_reg = (
+                    st.checkbox(
+                        "I acknowledge the regression warning and intentionally approve promotion",
+                        key="reg_ack_warn",
+                    )
+                    if has_reg
+                    else True
+                )
+                btn_p, btn_r = st.columns(2)
+                if btn_p.button("Approve & Promote to Active", type="primary", width="stretch", key="reg_promote_btn"):
+                    try:
+                        promoted = service.approve_and_promote_version(
+                            version_id=sel_id,
+                            approver=approver_name,
+                            approval_note=approval_note,
+                            approved=True,
+                            acknowledge_regression=ack_reg,
+                        )
+                        st.session_state["registry_flash"] = (
+                            f"Promoted version #{sel_id} ({promoted['version_label']}) to ACTIVE for '{promoted['model_key']}'."
+                        )
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Promotion blocked: {exc}")
+                if btn_r.button("Reject Candidate", type="secondary", width="stretch", key="reg_reject_btn"):
+                    try:
+                        service.reject_candidate_version(sel_id, approver_name or "reviewer", approval_note)
+                        st.session_state["registry_flash"] = f"Candidate #{sel_id} marked REJECTED."
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Rejection failed: {exc}")
