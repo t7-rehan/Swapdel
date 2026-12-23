@@ -62,6 +62,10 @@ class TicketCreateRequest(BaseModel):
         default=None,
         description="Optional manual language override when auto-detection encounters ambiguous or mixed text.",
     )
+    routing_strategy: Optional[Literal["Balanced", "Accuracy First", "Speed First", "Resource Efficient"]] = Field(
+        default="Balanced",
+        description="Dynamic model routing strategy selecting models by quality, speed, resource usage, and health.",
+    )
 
     @field_validator("message")
     @classmethod
@@ -156,6 +160,8 @@ class TicketCreateResponse(BaseModel):
     model_loading_time_ms: float
     sla: Dict[str, Any] = Field(default_factory=dict)
     explainability: Dict[str, Any] = Field(default_factory=dict)
+    routing_strategy: str = "Balanced"
+    routing_decisions: Dict[str, Any] = Field(default_factory=dict)
     webhook_deliveries: List[WebhookDeliverySummary] = Field(default_factory=list)
 
 
@@ -190,6 +196,8 @@ class TicketRecordResponse(BaseModel):
     inference_latency_ms: float
     sla: Dict[str, Any] = Field(default_factory=dict)
     explainability: Dict[str, Any] = Field(default_factory=dict)
+    routing_strategy: str = "Balanced"
+    routing_decisions: Dict[str, Any] = Field(default_factory=dict)
     created_at: str
     updated_at: Optional[str] = None
 

@@ -27,8 +27,8 @@ No models are trained from scratch. Production routing uses centralized lazy loa
 - `app.py` — Streamlit 8-page frontend (`Overview`, `New Ticket`, `Bulk Upload`, `Ticket Queue`, `Knowledge Base`, `Model Registry`, `Model Monitor`, `Model Lab`).
 - `api/` — FastAPI REST layer (`app.py`, `schemas.py`, `security.py`) sharing `TicketService`, `ModelManager`, and `SQLiteStore`.
 - `config/` — Centralized settings, model metadata, SLA defaults, and thresholds (`settings.py`).
-- `core/` — Core AI & rules modules (`auth.py`, `bulk_jobs.py`, `bulk_processor.py`, `business_rules.py`, `explainability.py`, `knowledge_base.py`, `language_detector.py`, `model_lab.py`, `model_manager.py`, `model_router.py`, `similarity.py`, `sla.py`, `ticket_analyzer.py`, `versioning.py`, `webhooks.py`).
-- `database/` — SQLite persistence, migrations, append-only ticket audit events (`ticket_audit_events`), background bulk job/row tracking (`bulk_jobs`, `bulk_job_rows`), DB-level pagination, and batch transactions (`sqlite_store.py`).
+- `core/` — Core AI & rules modules (`auth.py`, `bulk_jobs.py`, `bulk_processor.py`, `business_rules.py`, `dynamic_routing.py`, `explainability.py`, `knowledge_base.py`, `language_detector.py`, `model_lab.py`, `model_manager.py`, `model_router.py`, `similarity.py`, `sla.py`, `ticket_analyzer.py`, `versioning.py`, `webhooks.py`).
+- `database/` — SQLite persistence, migrations, append-only ticket audit events (`ticket_audit_events`), dynamic model routing logs (`routing_events`), background bulk job/row tracking (`bulk_jobs`, `bulk_job_rows`), DB-level pagination, and batch transactions (`sqlite_store.py`).
 - `evaluation/` — Dev eval set (`dev_dataset.py`), held-out Model Lab set (`lab_dataset.py`), multilingual eval (`multilingual_dataset.py`), metrics, and benchmark CLI.
 - `services/` — Shared orchestration layer (`ticket_service.py`).
 - `ui/` — Streamlit UI modules and design system (`styles.py`, `components.py`, page modules).

@@ -10,6 +10,7 @@ from ui.components import (
     render_html,
     render_metric_strip,
     render_pipeline_flow,
+    render_routing_strategy_selector,
 )
 
 SAMPLE_MESSAGES = [
@@ -94,9 +95,9 @@ def render() -> None:
             type="primary",
             width="stretch",
         )
-        ov_opt1, ov_opt2 = st.columns([2.2, 1.1])
+        ov_opt1, ov_opt2, ov_opt3 = st.columns([1.8, 1.0, 1.1])
         translate_opt = ov_opt1.checkbox(
-            "Generate optional English translation for Hindi/Marathi tickets (preserves original text)",
+            "Translate HI/MR → EN (preserves original text)",
             value=False,
             key="overview_translate_opt",
         )
@@ -106,18 +107,21 @@ def render() -> None:
             index=0,
             key="overview_lang_override",
         )
+        with ov_opt3:
+            routing_strategy = render_routing_strategy_selector(service, "overview")
         lang_override = None if lang_choice == "Auto-Detect" else lang_choice.split(" ")[0]
         st.caption("Example pills prefill sample text for testing without saving until you click Analyze Ticket.")
 
     if analyze_clicked:
         try:
             with st.status("Running Swapdel multilingual routing pipeline...", expanded=True) as status:
-                st.write("1. Detecting language & selecting appropriate AI models...")
+                st.write(f"1. Strategy '{routing_strategy}': detecting language & selecting AI models...")
                 st.write("2. Running classification & sentiment analysis...")
                 res = service.create_ticket(
                     message,
                     translate_to_english=translate_opt,
                     language_override=lang_override,
+                    routing_strategy=routing_strategy,
                 )
                 st.write("3. Applying business rules and saving to SQLite...")
                 status.update(

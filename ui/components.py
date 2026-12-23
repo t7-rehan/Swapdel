@@ -94,6 +94,23 @@ def render_metric_strip(items: List[Dict[str, str]]) -> None:
     render_html(f'<div class="metric-strip">{cells_html}</div>')
 
 
+def render_routing_strategy_selector(service: TicketService, key_prefix: str) -> str:
+    """Render synchronized routing strategy selector persisted across Streamlit pages."""
+    strategies = list(service.get_routing_strategies())
+    current = st.session_state.get("swapdel_routing_strategy", strategies[0])
+    if current not in strategies:
+        current = strategies[0]
+    chosen = st.selectbox(
+        "Routing Strategy",
+        options=strategies,
+        index=strategies.index(current),
+        key=f"{key_prefix}_routing_strategy",
+        help="Dynamically select models by Balanced default, Accuracy First, Speed First, or Resource Efficient.",
+    )
+    st.session_state["swapdel_routing_strategy"] = chosen
+    return chosen
+
+
 def render_navigation(active_page: str) -> str:
     """Render the swapdel. wordmark, live model cache pill, and compact pill navigation."""
     service = get_ticket_service()
@@ -145,9 +162,9 @@ def render_pipeline_flow(analysis: Optional[TicketAnalysisResult] = None) -> Non
         (
             "02",
             "AI Model Selection",
-            "Multilingual NLI"
-            if (analysis and analysis.detected_language in ("hi", "mr"))
-            else ("English Pipeline" if analysis else "Language-aware routing"),
+            f"{getattr(analysis, 'routing_strategy', 'Balanced')} · {analysis.detected_language.upper()}"
+            if analysis
+            else "Dynamic strategy & fallback",
         ),
         (
             "03",
@@ -337,9 +354,73 @@ def render_analysis_result(
             """
         )
 
+    if getattr(analysis, "routing_decisions", None):
+        render_routing_decision_panel(analysis.routing_decisions)
+
     if getattr(analysis, "explainability", None):
         render_explainability_panel(
             analysis.explainability, key_prefix=f"analysis_{ticket_id}"
+        )
+
+
+def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
+    """Display selected models, alternative candidates, strategy, reasons, latency, and fallbacks."""
+    rows: List[Dict[str, Any]] = []
+    for role in ("classification", "sentiment", "translation"):
+        dec = routing_decisions.get(role)
+        if isinstance(dec, dict) and dec.get("selected_model_id"):
+            rows.append(dec)
+    if not rows:
+        return
+
+    st.markdown(
+        '<div class="section-kicker">Dynamic Model Routing Summary</div>',
+        unsafe_allow_html=True,
+    )
+    for dec in rows:
+        task_lbl = str(dec.get("task") or "task")
+        strat = str(dec.get("routing_strategy") or "Balanced")
+        sel_id = str(dec.get("selected_model_id") or "")
+        pref_id = str(dec.get("preferred_model_id") or sel_id)
+        reason = str(dec.get("selection_reason") or "")
+        lat_ms = float(dec.get("inference_time_ms") or 0.0)
+        fb_triggered = bool(dec.get("fallback_triggered"))
+        fb_events = dec.get("fallback_events") or []
+        alts = dec.get("alternative_models") or []
+        alt_str = ", ".join(str(a.get("model_id", "")) for a in alts) or "None"
+        fb_badge = (
+            badge_html("Fallback Executed", "amber")
+            if fb_triggered
+            else badge_html(f"Strategy: {strat}", "blue")
+        )
+        fb_line = ""
+        if fb_events:
+            fb_msgs = "; ".join(
+                f"{e.get('from_model_id')} -> {e.get('error')}" for e in fb_events
+            )
+            fb_line = (
+                f'<div class="saas-meta" style="color:#B45309;margin-top:0.35rem;">'
+                f'<strong>Fallback Event:</strong> {html.escape(fb_msgs)} (preferred: <code>{html.escape(pref_id)}</code>)</div>'
+            )
+
+        render_html(
+            f"""
+            <div class="saas-card" style="padding:0.85rem 1.1rem;margin-bottom:0.5rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                    <div>
+                        <span class="saas-label">{html.escape(task_lbl.upper())}</span>
+                        <span style="font-weight:600;margin-left:0.4rem;"><code>{html.escape(sel_id)}</code></span>
+                    </div>
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        {fb_badge}
+                        {badge_html(f"{lat_ms:.1f} ms", "gray")}
+                    </div>
+                </div>
+                <div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(reason)}</div>
+                <div class="saas-meta"><strong>Alternatives Evaluated:</strong> <code>{html.escape(alt_str)}</code></div>
+                {fb_line}
+            </div>
+            """
         )
 
 

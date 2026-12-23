@@ -3,8 +3,15 @@
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from config.settings import MAX_MESSAGE_LENGTH, MIN_MESSAGE_LENGTH, SLA_TARGET_HOURS, SUPPORTED_LANGUAGES
+from config.settings import (
+    DEFAULT_ROUTING_STRATEGY,
+    MAX_MESSAGE_LENGTH,
+    MIN_MESSAGE_LENGTH,
+    SLA_TARGET_HOURS,
+    SUPPORTED_LANGUAGES,
+)
 from core.business_rules import evaluate_business_rules
+from core.dynamic_routing import validate_routing_strategy
 from core.explainability import generate_classification_explanation
 from core.language_detector import (
     AmbiguousLanguageError,
@@ -62,6 +69,8 @@ class TicketAnalysisResult:
     inference_config: Dict[str, Any] = field(default_factory=dict)
     config_hash: str = ""
     explainability: Dict[str, Any] = field(default_factory=dict)
+    routing_strategy: str = DEFAULT_ROUTING_STRATEGY
+    routing_decisions: Dict[str, Any] = field(default_factory=dict)
 
 
 def validate_ticket_message(message: str) -> str:
@@ -91,10 +100,12 @@ class TicketAnalyzer:
         hypothesis_template: Optional[str] = None,
         sla_targets: Optional[Dict[str, float]] = None,
         similarity_threshold: Optional[float] = None,
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
         include_explainability: bool = True,
     ) -> TicketAnalysisResult:
         """Execute language-aware AI pipeline while capturing immutable version/config snapshots."""
         cleaned = validate_ticket_message(message)
+        norm_strategy = validate_routing_strategy(routing_strategy)
 
         if language_override and language_override != "auto":
             if language_override not in SUPPORTED_LANGUAGES:
@@ -122,21 +133,35 @@ class TicketAnalyzer:
             language_code=lang.language_code,
             uncertain_threshold=uncertain_score_threshold,
             hypothesis_template=hypothesis_template,
+            routing_strategy=norm_strategy,
         )
-        sent_res = self._router.analyze_sentiment(cleaned, language_code=lang.language_code)
+        sent_res = self._router.analyze_sentiment(
+            cleaned, language_code=lang.language_code, routing_strategy=norm_strategy
+        )
 
         translated_text = ""
         trans_model_id = ""
         trans_rev = ""
         trans_load_ms = 0.0
         trans_inf_ms = 0.0
+        trans_routing: Optional[Dict[str, Any]] = None
         if translate_to_english and lang.language_code != "en":
-            tr_res = self._router.translate_to_english(cleaned)
+            tr_res = self._router.translate_to_english(
+                cleaned, language_code=lang.language_code, routing_strategy=norm_strategy
+            )
             translated_text = tr_res["translated_text"]
             trans_model_id = tr_res["model_id"]
             trans_rev = tr_res.get("model_revision", "")
             trans_load_ms = tr_res["load_time_ms"]
             trans_inf_ms = tr_res["inference_time_ms"]
+            trans_routing = tr_res.get("routing_decision")
+
+        routing_decisions: Dict[str, Any] = {
+            "classification": clf_res.get("routing_decision", {}),
+            "sentiment": sent_res.get("routing_decision", {}),
+        }
+        if trans_routing:
+            routing_decisions["translation"] = trans_routing
 
         rules_res = evaluate_business_rules(
             message=cleaned,
@@ -197,6 +222,7 @@ class TicketAnalyzer:
             language_code=lang.language_code,
             uncertain_score_threshold=clf_res.get("uncertain_score_threshold"),
             hypothesis_template=clf_res.get("hypothesis_template"),
+            routing_strategy=norm_strategy,
             run_occlusion=include_explainability,
         )
 
@@ -245,4 +271,6 @@ class TicketAnalyzer:
             inference_config=inf_config,
             config_hash=cfg_hash,
             explainability=explainability_payload,
+            routing_strategy=norm_strategy,
+            routing_decisions=routing_decisions,
         )

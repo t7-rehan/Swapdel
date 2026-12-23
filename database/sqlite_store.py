@@ -239,6 +239,7 @@ class SQLiteStore:
                     avg_inference_ms REAL NOT NULL DEFAULT 0.0,
                     batch_size INTEGER NOT NULL,
                     translate_to_english INTEGER NOT NULL DEFAULT 0,
+                    routing_strategy TEXT NOT NULL DEFAULT 'Balanced',
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
                     retry_count INTEGER NOT NULL DEFAULT 0,
                     error_message TEXT NOT NULL DEFAULT '',
@@ -425,8 +426,43 @@ class SQLiteStore:
             self._ensure_column(
                 conn, "tickets", "explainability_json", "TEXT NOT NULL DEFAULT '{}'"
             )
+            self._ensure_column(
+                conn, "tickets", "routing_strategy", "TEXT NOT NULL DEFAULT 'Balanced'"
+            )
+            self._ensure_column(
+                conn, "tickets", "routing_decisions_json", "TEXT NOT NULL DEFAULT '{}'"
+            )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tickets_source_row_hash ON tickets (source_row_hash)"
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS routing_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticket_id INTEGER,
+                    task TEXT NOT NULL,
+                    language_code TEXT NOT NULL DEFAULT 'en',
+                    routing_strategy TEXT NOT NULL DEFAULT 'Balanced',
+                    preferred_model_id TEXT NOT NULL,
+                    selected_model_id TEXT NOT NULL,
+                    selected_model_key TEXT NOT NULL DEFAULT '',
+                    alternative_models_json TEXT NOT NULL DEFAULT '[]',
+                    selection_reason TEXT NOT NULL DEFAULT '',
+                    hardware_device TEXT NOT NULL DEFAULT 'cpu',
+                    available_ram_mb REAL,
+                    fallback_triggered INTEGER NOT NULL DEFAULT 0,
+                    fallback_events_json TEXT NOT NULL DEFAULT '[]',
+                    inference_time_ms REAL NOT NULL DEFAULT 0.0,
+                    load_time_ms REAL NOT NULL DEFAULT 0.0,
+                    status TEXT NOT NULL DEFAULT 'SUCCESS',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (ticket_id) REFERENCES tickets (id)
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_routing_events_ticket_id "
+                "ON routing_events (ticket_id, id)"
             )
             conn.execute(
                 """
@@ -468,6 +504,9 @@ class SQLiteStore:
             )
             self._ensure_column(
                 conn, "inference_events", "status", "TEXT NOT NULL DEFAULT 'SUCCESS'"
+            )
+            self._ensure_column(
+                conn, "bulk_jobs", "routing_strategy", "TEXT NOT NULL DEFAULT 'Balanced'"
             )
             self._ensure_column(
                 conn, "inference_events", "error_message", "TEXT NOT NULL DEFAULT ''"
@@ -663,6 +702,8 @@ class SQLiteStore:
                     {
                         "explainability_status": expl.get("attribution_status", ""),
                         "supporting_spans_count": len(expl.get("supporting_spans", [])),
+                        "routing_strategy": record.get("routing_strategy", "Balanced"),
+                        "routing_decisions": record.get("routing_decisions", {}),
                     }
                 ),
                 created_at_str,
@@ -735,9 +776,10 @@ class SQLiteStore:
                 translated_message, translation_model_id,
                 bulk_batch_id, customer_reference, external_ticket_ref, metadata_json, source_row_hash,
                 model_ids, model_revisions_json, inference_config_json, config_hash, explainability_json,
+                routing_strategy, routing_decisions_json,
                 model_loading_time_ms, inference_time_ms,
                 created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record["original_message"],
@@ -780,6 +822,8 @@ class SQLiteStore:
                 json.dumps(record.get("inference_config", {})),
                 record.get("config_hash", ""),
                 json.dumps(record.get("explainability", {})),
+                record.get("routing_strategy", "Balanced"),
+                json.dumps(record.get("routing_decisions", {})),
                 float(record["model_loading_time_ms"]),
                 float(record["inference_time_ms"]),
                 created_at_str,
@@ -792,7 +836,49 @@ class SQLiteStore:
             "sla_deadline_at": sla_deadline_at,
         }
         self._insert_creation_audit_events(conn, ticket_id, enriched, created_at_str)
+        self._insert_routing_events_locked(conn, ticket_id, record)
         return ticket_id
+
+    @staticmethod
+    def _insert_routing_events_locked(
+        conn: sqlite3.Connection, ticket_id: int, record: Dict[str, Any]
+    ) -> None:
+        """Persist task-level routing selections and fallbacks inside the ticket transaction."""
+        decisions = record.get("routing_decisions") or {}
+        if not isinstance(decisions, dict):
+            return
+        for role, dec in decisions.items():
+            if not isinstance(dec, dict) or not dec.get("selected_model_id"):
+                continue
+            hw = dec.get("hardware") or {}
+            conn.execute(
+                """
+                INSERT INTO routing_events (
+                    ticket_id, task, language_code, routing_strategy,
+                    preferred_model_id, selected_model_id, selected_model_key,
+                    alternative_models_json, selection_reason, hardware_device,
+                    available_ram_mb, fallback_triggered, fallback_events_json,
+                    inference_time_ms, load_time_ms, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SUCCESS')
+                """,
+                (
+                    ticket_id,
+                    str(dec.get("task") or role),
+                    str(dec.get("language_code") or record.get("detected_language", "en")),
+                    str(dec.get("routing_strategy") or record.get("routing_strategy", "Balanced")),
+                    str(dec.get("preferred_model_id") or dec["selected_model_id"]),
+                    str(dec["selected_model_id"]),
+                    str(dec.get("selected_model_key") or ""),
+                    json.dumps(dec.get("alternative_models", [])),
+                    str(dec.get("selection_reason") or ""),
+                    str(hw.get("preferred_device") or "cpu"),
+                    float(hw["available_ram_mb"]) if hw.get("available_ram_mb") is not None else None,
+                    1 if dec.get("fallback_triggered") else 0,
+                    json.dumps(dec.get("fallback_events", [])),
+                    float(dec.get("inference_time_ms") or 0.0),
+                    float(dec.get("load_time_ms") or 0.0),
+                ),
+            )
 
     def insert_ticket(self, record: Dict[str, Any]) -> int:
         """Insert a new ticket preserving immutable original AI predictions and SLA targets."""
@@ -971,6 +1057,7 @@ class SQLiteStore:
         batch_size: int,
         translate_to_english: bool,
         rows: List[Dict[str, Any]],
+        routing_strategy: str = "Balanced",
     ) -> Dict[str, Any]:
         """Persist a queued background bulk job, linked audit batch, and parsed rows atomically."""
         with self._write_lock, self._connect() as conn:
@@ -988,8 +1075,8 @@ class SQLiteStore:
                     """
                     INSERT INTO bulk_jobs (
                         job_id, batch_id, filename, file_hash, status, total_rows,
-                        remaining_rows, batch_size, translate_to_english
-                    ) VALUES (?, ?, ?, ?, 'Queued', ?, ?, ?, ?)
+                        remaining_rows, batch_size, translate_to_english, routing_strategy
+                    ) VALUES (?, ?, ?, ?, 'Queued', ?, ?, ?, ?, ?)
                     """,
                     (
                         job_id,
@@ -1000,6 +1087,7 @@ class SQLiteStore:
                         int(total_rows),
                         int(batch_size),
                         1 if translate_to_english else 0,
+                        routing_strategy,
                     ),
                 )
                 conn.executemany(
@@ -1491,6 +1579,160 @@ class SQLiteStore:
             )
             conn.commit()
             return int(cur.lastrowid)
+
+    def log_routing_event(
+        self,
+        ticket_id: Optional[int],
+        task: str,
+        language_code: str,
+        routing_strategy: str,
+        preferred_model_id: str,
+        selected_model_id: str,
+        selected_model_key: str = "",
+        alternative_models: Optional[List[Dict[str, Any]]] = None,
+        selection_reason: str = "",
+        hardware_device: str = "cpu",
+        available_ram_mb: Optional[float] = None,
+        fallback_triggered: bool = False,
+        fallback_events: Optional[List[Dict[str, Any]]] = None,
+        inference_time_ms: float = 0.0,
+        load_time_ms: float = 0.0,
+        status: str = "SUCCESS",
+    ) -> int:
+        """Persist a dynamic model routing decision, alternatives, latency, and fallback events."""
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO routing_events (
+                    ticket_id, task, language_code, routing_strategy,
+                    preferred_model_id, selected_model_id, selected_model_key,
+                    alternative_models_json, selection_reason, hardware_device,
+                    available_ram_mb, fallback_triggered, fallback_events_json,
+                    inference_time_ms, load_time_ms, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ticket_id,
+                    task,
+                    language_code,
+                    routing_strategy,
+                    preferred_model_id,
+                    selected_model_id,
+                    selected_model_key,
+                    json.dumps(alternative_models or []),
+                    selection_reason,
+                    hardware_device,
+                    float(available_ram_mb) if available_ram_mb is not None else None,
+                    1 if fallback_triggered else 0,
+                    json.dumps(fallback_events or []),
+                    float(inference_time_ms),
+                    float(load_time_ms),
+                    status,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_routing_events(
+        self, limit: int = 200, ticket_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """List dynamic model routing decisions and fallback logs newest-first."""
+        with self._connect() as conn:
+            if ticket_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM routing_events WHERE ticket_id = ? ORDER BY id DESC LIMIT ?",
+                    (int(ticket_id), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM routing_events ORDER BY id DESC LIMIT ?",
+                    (int(limit),),
+                ).fetchall()
+            result: List[Dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                item["alternative_models"] = json.loads(
+                    item.get("alternative_models_json") or "[]"
+                )
+                item["fallback_events"] = json.loads(
+                    item.get("fallback_events_json") or "[]"
+                )
+                result.append(item)
+            return result
+
+    def get_model_runtime_stats(self) -> Dict[str, Dict[str, Any]]:
+        """Aggregate measured latency and recent failure history per model_id from inference_events."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT model_id, status, inference_time_ms, model_loading_time_ms, error_message
+                FROM inference_events
+                ORDER BY id DESC
+                """
+            ).fetchall()
+
+        stats: Dict[str, Dict[str, Any]] = {}
+        seen_success: set[str] = set()
+        for r in rows:
+            mid = r["model_id"]
+            if mid not in stats:
+                stats[mid] = {
+                    "total_calls": 0,
+                    "success_calls": 0,
+                    "failed_calls": 0,
+                    "consecutive_failures": 0,
+                    "avg_latency_ms": None,
+                    "last_error": "",
+                    "_lat_sum": 0.0,
+                }
+            entry = stats[mid]
+            entry["total_calls"] += 1
+            if r["status"] == "SUCCESS":
+                entry["success_calls"] += 1
+                entry["_lat_sum"] += float(r["inference_time_ms"] or 0.0)
+                seen_success.add(mid)
+            else:
+                entry["failed_calls"] += 1
+                if not entry["last_error"]:
+                    entry["last_error"] = r["error_message"] or ""
+                if mid not in seen_success:
+                    entry["consecutive_failures"] += 1
+
+        for entry in stats.values():
+            succ = entry["success_calls"]
+            lat_sum = entry.pop("_lat_sum")
+            if succ > 0:
+                entry["avg_latency_ms"] = round(lat_sum / succ, 2)
+        return stats
+
+    def get_measured_benchmark_scores(self) -> Dict[str, Dict[str, Any]]:
+        """Load actual measured accuracy & Macro F1 metrics persisted by Model Lab regression runs."""
+        scores: Dict[str, Dict[str, Any]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT dataset_name, report_json FROM regression_reports ORDER BY id DESC"
+            ).fetchall()
+        for r in rows:
+            try:
+                rep = json.loads(r["report_json"] or "{}")
+            except Exception:
+                continue
+            for side_key in ("candidate", "baseline"):
+                side = rep.get(side_key)
+                if not isinstance(side, dict):
+                    continue
+                mid = side.get("model_id")
+                if not mid or mid in scores:
+                    continue
+                acc = side.get("accuracy")
+                f1 = side.get("macro_f1")
+                if acc is not None or f1 is not None:
+                    scores[mid] = {
+                        "accuracy": float(acc) if acc is not None else None,
+                        "macro_f1": float(f1) if f1 is not None else None,
+                        "source": f"Measured Regression Report ({r['dataset_name']})",
+                    }
+        return scores
 
     def get_ticket(self, ticket_id: int) -> Optional[Dict[str, Any]]:
         """Retrieve a single ticket by ID."""

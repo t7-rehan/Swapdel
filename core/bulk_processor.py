@@ -323,6 +323,8 @@ def build_ticket_storage_payload(
         "inference_config": analysis.inference_config,
         "config_hash": analysis.config_hash,
         "explainability": analysis.explainability,
+        "routing_strategy": getattr(analysis, "routing_strategy", "Balanced"),
+        "routing_decisions": getattr(analysis, "routing_decisions", {}),
         "model_loading_time_ms": analysis.model_loading_time_ms,
         "inference_time_ms": analysis.inference_time_ms,
     }
@@ -364,6 +366,23 @@ def build_ticket_storage_payload(
                 "status": "SUCCESS",
             }
         )
+    for task_role, dec in (getattr(analysis, "routing_decisions", {}) or {}).items():
+        if not isinstance(dec, dict):
+            continue
+        for fb in dec.get("fallback_events", []):
+            events.append(
+                {
+                    "model_id": fb.get("from_model_id", "unknown"),
+                    "model_revision": "",
+                    "task": f"{task_role}-fallback-trigger",
+                    "config_hash": analysis.config_hash,
+                    "config_snapshot": analysis.inference_config,
+                    "model_loading_time_ms": 0.0,
+                    "inference_time_ms": 0.0,
+                    "status": "FAILED",
+                    "error_message": fb.get("error", ""),
+                }
+            )
     return record, events
 
 
@@ -409,6 +428,7 @@ def run_bulk_processing(
     store: SQLiteStore,
     batch_size: int = BULK_DEFAULT_BATCH_SIZE,
     translate_to_english: bool = False,
+    routing_strategy: str = "Balanced",
     progress_callback: Optional[Callable[[BulkProgressSnapshot], None]] = None,
 ) -> BulkProcessingResult:
     """Execute batched ticket classification, sentiment, rules, and transactional persistence."""
@@ -474,6 +494,7 @@ def run_bulk_processing(
                 analysis = analyzer.analyze(
                     cleaned,
                     translate_to_english=translate_to_english,
+                    routing_strategy=routing_strategy,
                     include_explainability=False,
                 )
                 extra: Dict[str, Any] = {

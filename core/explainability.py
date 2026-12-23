@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from config.settings import (
     CLASSIFICATION_HYPOTHESIS_TEMPLATE,
+    DEFAULT_ROUTING_STRATEGY,
     MULTILINGUAL_UNCERTAIN_SCORE_THRESHOLD,
     REVIEW_MARGIN_THRESHOLD,
     REVIEW_SCORE_THRESHOLD,
@@ -184,6 +185,7 @@ def generate_classification_explanation(
     language_code: str = "en",
     uncertain_score_threshold: Optional[float] = None,
     hypothesis_template: Optional[str] = None,
+    routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
     run_occlusion: bool = True,
 ) -> Dict[str, Any]:
     """Generate model-native leave-one-span-out occlusion and review decision explanation.
@@ -263,6 +265,7 @@ def generate_classification_explanation(
                         language_code=language_code,
                         uncertain_threshold=eff_unc_thresh,
                         hypothesis_template=eff_template,
+                        routing_strategy=routing_strategy,
                     )
                     ablated_map = dict(ablated_res["all_scores"])
                     ablated_score = float(ablated_map.get(target_category, 0.0))

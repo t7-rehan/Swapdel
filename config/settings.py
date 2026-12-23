@@ -108,6 +108,16 @@ MAX_CONCURRENT_INFERENCES = 2
 EXPERIMENTAL_MODEL_WARN_MB = 600.0
 EXPERIMENTAL_MODEL_MAX_MB = 1500.0
 
+# Dynamic model routing strategies & failure cooldown window
+ROUTING_STRATEGIES = (
+    "Balanced",
+    "Accuracy First",
+    "Speed First",
+    "Resource Efficient",
+)
+DEFAULT_ROUTING_STRATEGY = "Balanced"
+ROUTING_FAILURE_COOLDOWN_SECONDS = 300
+
 # Candidate ticket categories & descriptive NLI hypotheses
 CATEGORIES = [
     "Billing/Payment",

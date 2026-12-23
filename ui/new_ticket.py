@@ -11,6 +11,7 @@ from ui.components import (
     render_kb_solutions_panel,
     render_page_header,
     render_pipeline_flow,
+    render_routing_strategy_selector,
     render_similar_tickets_panel,
 )
 
@@ -50,7 +51,7 @@ def render() -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        col_thresh, col_lang, col_tr, col_reset, col_submit = st.columns([1.8, 1.2, 1.4, 0.8, 1.25])
+        col_thresh, col_lang, col_strat, col_tr, col_reset, col_submit = st.columns([1.4, 1.05, 1.25, 1.1, 0.7, 1.15])
         sim_threshold = col_thresh.slider(
             "Duplicate similarity threshold",
             min_value=0.30,
@@ -66,6 +67,8 @@ def render() -> None:
             key="new_ticket_lang_override",
         )
         nt_lang_override = None if nt_lang_choice == "Auto-Detect" else nt_lang_choice.split(" ")[0]
+        with col_strat:
+            nt_strategy = render_routing_strategy_selector(service, "new_ticket")
         translate_opt = col_tr.checkbox(
             "Translate HI/MR → EN",
             value=True,
@@ -78,13 +81,14 @@ def render() -> None:
     if submitted:
         try:
             with st.status("Executing multilingual AI ticket routing...", expanded=True) as status:
-                st.write("• Detecting language (English / Hindi / Marathi)")
-                st.write("• Selecting language-appropriate classification & sentiment models")
+                st.write(f"• Applying '{nt_strategy}' dynamic routing strategy")
+                st.write("• Detecting language and evaluating candidate models")
                 result = service.create_ticket(
                     message,
                     similarity_threshold=sim_threshold,
                     translate_to_english=translate_opt,
                     language_override=nt_lang_override,
+                    routing_strategy=nt_strategy,
                 )
                 st.write(
                     f"• Detected {result['analysis'].language_name} · Generated embedding & checked top-5 similar tickets"

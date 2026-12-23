@@ -1,4 +1,6 @@
-"""Model Monitor page: actual inference telemetry, latency breakdown, and execution logs."""
+"""Model Monitor & Dynamic Routing Dashboard: live routing selections, fallbacks, and latency telemetry."""
+
+import html
 
 import pandas as pd
 import streamlit as st
@@ -11,7 +13,14 @@ from config.settings import (
     SENTIMENT_MODEL_ID,
     TRANSLATION_MODEL_ID,
 )
-from ui.components import get_ticket_service, render_html, render_metric_strip, render_page_header
+from ui.components import (
+    badge_html,
+    get_ticket_service,
+    render_html,
+    render_metric_strip,
+    render_page_header,
+    render_routing_strategy_selector,
+)
 
 MODEL_SHORT_LABELS = {
     CLASSIFIER_MODEL_ID: "DeBERTa Zero-Shot (EN)",
@@ -21,19 +30,186 @@ MODEL_SHORT_LABELS = {
     MULTILINGUAL_EMBEDDING_MODEL_ID: "Multilingual MiniLM-L12 (EN/HI/MR)",
     TRANSLATION_MODEL_ID: "OPUS-MT Multilingual → EN",
     "distilbert/distilbert-base-uncased-finetuned-sst-2-english": "DistilBERT SST-2 (Baseline)",
+    "MoritzLaurer/multilingual-MiniLMv2-L6-mnli-xnli": "Multilingual MiniLMv2-L6 NLI",
+    "lxyuan/distilbert-base-multilingual-cased-sentiments-student": "DistilBERT Multilingual Sentiment",
 }
 
 
-def render() -> None:
-    """Render the Model Monitor page from real SQLite inference_events logs."""
-    service = get_ticket_service()
+def _render_routing_dashboard(service) -> None:
+    """Render Model Routing Dashboard: live candidate planner, executed routing log, and fallbacks."""
+    metrics = service.get_routing_dashboard_metrics()
+    hw = metrics["hardware"]
+    ram_txt = f"{hw['available_ram_mb']:.0f} MB free" if hw.get("available_ram_mb") else "RAM n/a"
 
-    render_page_header(
-        "Model Monitor",
-        "Real-time inference telemetry, model initialization times, and execution history from SQLite.",
-        eyebrow="Observability",
+    render_html(
+        f"""
+        <div class="saas-card" style="padding:0.9rem 1.2rem;margin-bottom:0.9rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+                <div>
+                    <div class="saas-label">Active Execution Hardware</div>
+                    <div class="saas-meta">Target device: <strong>{html.escape(str(hw['preferred_device']).upper())}</strong> &middot; CUDA available: {'Yes' if hw['cuda_available'] else 'No'} &middot; {html.escape(ram_txt)}</div>
+                </div>
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                    {badge_html(f"Device: {str(hw['preferred_device']).upper()}", "blue")}
+                    {badge_html(ram_txt, "gray")}
+                </div>
+            </div>
+        </div>
+        """
     )
 
+    avg_lat_str = f"{metrics['avg_latency_ms']:.1f} ms" if metrics["avg_latency_ms"] is not None else "—"
+    render_metric_strip(
+        [
+            {
+                "label": "Routed Model Calls",
+                "value": str(metrics["total_routed"]),
+                "meta": "Persisted dynamic selections",
+            },
+            {
+                "label": "Fallback Events",
+                "value": str(metrics["fallback_count"]),
+                "meta": "Recovered primary errors",
+            },
+            {
+                "label": "Avg Routed Latency",
+                "value": avg_lat_str,
+                "meta": "Measured execution duration",
+            },
+            {
+                "label": "Top Strategy Used",
+                "value": str(metrics["top_strategy"]),
+                "meta": "Most frequent active policy",
+            },
+        ]
+    )
+
+    st.markdown('<div class="section-kicker">Interactive Routing Strategy Planner</div>', unsafe_allow_html=True)
+    with st.container(border=True):
+        c1, c2, c3 = st.columns([1.2, 1.0, 1.3])
+        p_task = c1.selectbox(
+            "Task",
+            ["classification", "sentiment", "embedding", "translation"],
+            key="monitor_route_task",
+        )
+        lang_opts = ["hi", "mr"] if p_task == "translation" else ["en", "hi", "mr"]
+        p_lang = c2.selectbox("Language", lang_opts, key="monitor_route_lang")
+        with c3:
+            p_strategy = render_routing_strategy_selector(service, "monitor_preview")
+
+        plan = service.preview_routing_plan(
+            task=p_task, language_code=p_lang, routing_strategy=p_strategy
+        )
+        sel = plan["selected"]
+        alts = plan["alternatives"]
+        alt_names = ", ".join(c["model_id"] for c in alts) or "None"
+
+        render_html(
+            f"""
+            <div class="saas-card" style="padding:0.85rem 1rem;margin:0.4rem 0 0.75rem 0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+                    <div>
+                        <div class="saas-label">Selected Model ({html.escape(p_strategy)})</div>
+                        <div style="font-weight:600;color:#0F172A;"><code>{html.escape(sel['model_id'])}</code> &middot; {html.escape(sel['display_name'])}</div>
+                    </div>
+                    {badge_html("Loaded" if sel["is_loaded"] else "Lazy-Load Ready", "green" if sel["is_loaded"] else "blue")}
+                </div>
+                <div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(plan['selection_reason'])}</div>
+                <div class="saas-meta"><strong>Alternative Models:</strong> <code>{html.escape(alt_names)}</code></div>
+            </div>
+            """
+        )
+
+        cand_rows = [
+            {
+                "Role": "Selected" if idx == 0 else f"Alternative #{idx}",
+                "Model ID": c["model_id"],
+                "Available": "Yes" if c["available"] else "No",
+                "Cache": f"Loaded ({c['device']})" if c["is_loaded"] else "Unloaded",
+                "Measured Acc": f"{c['measured_accuracy']:.4f}" if c["measured_accuracy"] is not None else "Not benchmarked",
+                "Measured Macro F1": f"{c['measured_macro_f1']:.4f}" if c["measured_macro_f1"] is not None else "Not benchmarked",
+                "Avg Latency (ms)": f"{c['effective_latency_ms']:.1f}" if c["effective_latency_ms"] is not None else "Not measured",
+                "Weights (MB)": f"{c['estimated_memory_mb']:.1f}" if c["estimated_memory_mb"] is not None else "—",
+                "Recent Fails": int(c["recent_failures"]),
+                "Source": c["eval_source"],
+            }
+            for idx, c in enumerate(plan["ranked_candidates"])
+        ]
+        st.dataframe(pd.DataFrame(cand_rows), width="stretch", hide_index=True)
+
+    events = metrics["events"]
+    fallback_rows = metrics["fallback_rows"]
+
+    st.markdown('<div class="section-kicker">Fallback Events Log</div>', unsafe_allow_html=True)
+    if fallback_rows:
+        fb_table = []
+        for ev in fallback_rows:
+            errs = "; ".join(
+                f"{item.get('from_model_id')}: {item.get('error')}"
+                for item in ev.get("fallback_events", [])
+            )
+            fb_table.append(
+                {
+                    "Event ID": ev["id"],
+                    "Ticket ID": ev["ticket_id"],
+                    "Task": ev["task"],
+                    "Lang": ev["language_code"],
+                    "Strategy": ev["routing_strategy"],
+                    "Preferred Model": ev["preferred_model_id"],
+                    "Fallback Used": ev["selected_model_id"],
+                    "Failure Detail": errs or ev["selection_reason"],
+                    "Latency (ms)": round(float(ev["inference_time_ms"]), 1),
+                    "Timestamp": ev["created_at"],
+                }
+            )
+        st.dataframe(pd.DataFrame(fb_table), width="stretch", hide_index=True)
+    else:
+        render_html(
+            """
+            <div class="empty-state" style="padding:1.15rem 1.25rem;">
+                <h4>No fallback events recorded</h4>
+                <p>Preferred models succeeded across logged requests. If a primary model fails, automatic fallbacks appear here.</p>
+            </div>
+            """
+        )
+
+    st.markdown('<div class="section-kicker">Executed Routing Decisions</div>', unsafe_allow_html=True)
+    if events:
+        hist_rows = []
+        for ev in events:
+            alt_ids = ", ".join(
+                str(a.get("model_id", "")) for a in ev.get("alternative_models", [])
+            ) or "None"
+            hist_rows.append(
+                {
+                    "Event ID": ev["id"],
+                    "Ticket ID": ev["ticket_id"],
+                    "Task": ev["task"],
+                    "Lang": ev["language_code"],
+                    "Routing Strategy": ev["routing_strategy"],
+                    "Selected Model": ev["selected_model_id"],
+                    "Alternative Models": alt_ids,
+                    "Selection Reason": ev["selection_reason"],
+                    "Actual Latency (ms)": round(float(ev["inference_time_ms"]), 1),
+                    "Fallback": "Yes" if ev["fallback_triggered"] else "No",
+                    "Hardware": ev["hardware_device"],
+                    "Timestamp": ev["created_at"],
+                }
+            )
+        st.dataframe(pd.DataFrame(hist_rows), width="stretch", hide_index=True)
+    else:
+        render_html(
+            """
+            <div class="empty-state">
+                <h4>No routed ticket executions logged yet</h4>
+                <p>Submit or analyze a ticket on <strong>Overview</strong> or <strong>New Ticket</strong> to inspect dynamic model selections and actual execution latencies.</p>
+            </div>
+            """
+        )
+
+
+def _render_inference_telemetry(service) -> None:
+    """Render raw SQLite inference_events telemetry, charts, and execution logs."""
     events = service.list_inference_events()
     if not events:
         render_html(
@@ -163,3 +339,20 @@ def render() -> None:
     hist_df["Inference (ms)"] = hist_df["Inference (ms)"].round(1)
     hist_df["Load (ms)"] = hist_df["Load (ms)"].round(1)
     st.dataframe(hist_df, width="stretch", hide_index=True)
+
+
+def render() -> None:
+    """Render the Model Monitor page with Dynamic Routing Dashboard and Inference Telemetry."""
+    service = get_ticket_service()
+
+    render_page_header(
+        "Model Monitor",
+        "Inspect dynamic model routing selections, fallback events, real inference latency, and execution history.",
+        eyebrow="Routing & Observability",
+    )
+
+    tab_routing, tab_inf = st.tabs(["Model Routing Dashboard", "Inference Telemetry & Logs"])
+    with tab_routing:
+        _render_routing_dashboard(service)
+    with tab_inf:
+        _render_inference_telemetry(service)

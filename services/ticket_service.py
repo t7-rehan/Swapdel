@@ -10,6 +10,7 @@ from config.settings import (
     API_MAX_METADATA_KEYS,
     BULK_DEFAULT_BATCH_SIZE,
     CLASSIFIER_MODEL_ID,
+    DEFAULT_ROUTING_STRATEGY,
     DEPARTMENT_MAP,
     DUPLICATE_RELATION_STATUSES,
     EMBEDDING_MODEL_ID,
@@ -22,6 +23,7 @@ from config.settings import (
     MULTILINGUAL_EMBEDDING_MODEL_ID,
     MULTILINGUAL_EMBEDDING_VERSION,
     PRIORITY_LEVELS,
+    ROUTING_STRATEGIES,
     SENTIMENT_MODEL_ID,
     SIMILARITY_THRESHOLD,
     TICKET_STATUSES,
@@ -42,6 +44,7 @@ from core.bulk_processor import (
     inspect_bulk_csv,
     run_bulk_processing,
 )
+from core.dynamic_routing import detect_hardware_context, validate_routing_strategy
 from core.explainability import generate_classification_explanation
 from core.knowledge_base import (
     KBRetrievalResult,
@@ -102,6 +105,8 @@ class TicketService:
         self._manager = manager or get_model_manager()
         self._analyzer = analyzer or TicketAnalyzer(router=ModelRouter(manager=self._manager))
         self._store = store or SQLiteStore()
+        if hasattr(self._analyzer, "_router") and hasattr(self._analyzer._router, "set_store"):
+            self._analyzer._router.set_store(self._store)
         self._kb = KnowledgeBaseEngine(manager=self._manager, store=self._store)
         self._webhooks = webhooks or WebhookDispatcher(store=self._store)
         self._bulk_jobs = BulkJobManager(
@@ -199,11 +204,13 @@ class TicketService:
         external_ticket_id: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         language_override: Optional[str] = None,
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
         include_explainability: bool = True,
         actor: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Validate, detect language, route models, persist ticket, notify webhooks, and find duplicates."""
         cleaned = validate_ticket_message(message)
+        norm_strategy = validate_routing_strategy(routing_strategy)
         clean_ext_id = (external_ticket_id or "").strip()
         if len(clean_ext_id) > 128:
             raise ValueError("external_ticket_id must not exceed 128 characters.")
@@ -222,6 +229,7 @@ class TicketService:
                 hypothesis_template=hyp_tmpl,
                 sla_targets=sla_targets,
                 similarity_threshold=similarity_threshold,
+                routing_strategy=norm_strategy,
                 include_explainability=include_explainability,
             )
         except Exception as exc:
@@ -269,6 +277,7 @@ class TicketService:
                 model_loading_time_ms=ev["model_loading_time_ms"],
                 inference_time_ms=ev["inference_time_ms"],
                 status=ev["status"],
+                error_message=ev.get("error_message", ""),
                 config_hash=ev.get("config_hash", ""),
                 config_snapshot=ev.get("config_snapshot"),
             )
@@ -304,6 +313,8 @@ class TicketService:
             "ticket_id": ticket_id,
             "analysis": analysis,
             "explainability": analysis.explainability,
+            "routing_strategy": analysis.routing_strategy,
+            "routing_decisions": analysis.routing_decisions,
             "audit_events": self._store.list_ticket_audit_events(ticket_id),
             "similar_tickets": similar_tickets,
             "kb_solutions": kb_solutions,
@@ -1604,6 +1615,7 @@ class TicketService:
         raw_bytes: bytes,
         batch_size: int = BULK_DEFAULT_BATCH_SIZE,
         translate_to_english: bool = False,
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
         progress_callback: Optional[Callable[[BulkProgressSnapshot], None]] = None,
     ) -> BulkProcessingResult:
         """Run batched AI triage over CSV rows reusing cached models and atomic transactions."""
@@ -1614,6 +1626,7 @@ class TicketService:
             store=self._store,
             batch_size=batch_size,
             translate_to_english=translate_to_english,
+            routing_strategy=validate_routing_strategy(routing_strategy),
             progress_callback=progress_callback,
         )
 
@@ -1627,6 +1640,7 @@ class TicketService:
         raw_bytes: bytes,
         batch_size: int = BULK_DEFAULT_BATCH_SIZE,
         translate_to_english: bool = False,
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
     ) -> Dict[str, Any]:
         """Queue a validated CSV batch job in the background without blocking callers."""
         return self._bulk_jobs.submit_job(
@@ -1634,7 +1648,66 @@ class TicketService:
             raw_bytes=raw_bytes,
             batch_size=batch_size,
             translate_to_english=translate_to_english,
+            routing_strategy=routing_strategy,
         )
+
+    # --- Dynamic Model Routing Controls & Telemetry ---
+
+    def get_routing_strategies(self) -> Tuple[str, ...]:
+        """Return all supported dynamic routing strategies."""
+        return ROUTING_STRATEGIES
+
+    def preview_routing_plan(
+        self,
+        task: str,
+        language_code: str = "en",
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
+    ) -> Dict[str, Any]:
+        """Evaluate candidate models cleanly for a task/language/strategy without executing."""
+        return self._analyzer._router.plan_routing(
+            task=task,
+            language_code=language_code,
+            routing_strategy=routing_strategy,
+        )
+
+    def list_routing_events(
+        self, limit: int = 200, ticket_id: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """List recorded dynamic routing decisions and fallback events from SQLite."""
+        return self._store.list_routing_events(limit=limit, ticket_id=ticket_id)
+
+    def get_routing_dashboard_metrics(self) -> Dict[str, Any]:
+        """Aggregate live dynamic routing, latency, fallback, and hardware metrics from SQLite."""
+        events = self._store.list_routing_events(limit=500)
+        hardware = detect_hardware_context(self._manager)
+        runtime_stats = self._store.get_model_runtime_stats()
+        benchmark_stats = self._store.get_measured_benchmark_scores()
+
+        total_routed = len(events)
+        fallbacks = [ev for ev in events if ev.get("fallback_triggered")]
+        latencies = [float(ev.get("inference_time_ms") or 0.0) for ev in events if ev.get("status") == "SUCCESS"]
+        avg_latency = round(sum(latencies) / len(latencies), 1) if latencies else None
+
+        strategy_counts: Dict[str, int] = {}
+        for ev in events:
+            st_name = ev.get("routing_strategy") or DEFAULT_ROUTING_STRATEGY
+            strategy_counts[st_name] = strategy_counts.get(st_name, 0) + 1
+
+        top_strategy = (
+            max(strategy_counts, key=strategy_counts.get) if strategy_counts else "—"
+        )
+        return {
+            "total_routed": total_routed,
+            "fallback_count": len(fallbacks),
+            "avg_latency_ms": avg_latency,
+            "top_strategy": top_strategy,
+            "strategy_counts": strategy_counts,
+            "hardware": hardware,
+            "runtime_stats": runtime_stats,
+            "benchmark_stats": benchmark_stats,
+            "events": events,
+            "fallback_rows": fallbacks,
+        }
 
     def get_bulk_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """Return live state and progress counters for a single background bulk job."""

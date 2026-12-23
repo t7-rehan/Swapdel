@@ -83,6 +83,8 @@ def _serialize_ticket_row(row: dict, service: TicketService) -> TicketRecordResp
         inference_latency_ms=float(row["inference_time_ms"]),
         sla=sla_info,
         explainability=service.get_ticket_explainability(int(row["id"])),
+        routing_strategy=row.get("routing_strategy") or "Balanced",
+        routing_decisions=json.loads(row.get("routing_decisions_json") or "{}"),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]) if row.get("updated_at") else None,
     )
@@ -139,6 +141,7 @@ def create_api_app(
             external_ticket_id=payload.external_ticket_id,
             metadata=payload.metadata,
             language_override=payload.language_override,
+            routing_strategy=payload.routing_strategy or "Balanced",
             actor="system:rest_api",
         )
         analysis = res["analysis"]
@@ -179,6 +182,8 @@ def create_api_app(
             model_loading_time_ms=round(float(analysis.model_loading_time_ms), 2),
             sla=res.get("sla", {}),
             explainability=analysis.explainability,
+            routing_strategy=analysis.routing_strategy,
+            routing_decisions=analysis.routing_decisions,
             webhook_deliveries=deliveries,
         )
 

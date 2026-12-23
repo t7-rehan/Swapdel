@@ -13,6 +13,7 @@ from ui.components import (
     render_html,
     render_metric_strip,
     render_page_header,
+    render_routing_strategy_selector,
 )
 
 SAMPLE_BULK_CSV = (
@@ -248,6 +249,7 @@ def render() -> None:
                 value=False,
                 key="bulk_translate_opt",
             )
+            bulk_strategy = render_routing_strategy_selector(service, "bulk")
             st.caption(
                 "Models stay cached across rows and uploads. Duplicate retries are skipped safely using row hashes."
             )
@@ -301,6 +303,7 @@ def render() -> None:
                 raw_bytes=raw_bytes,
                 batch_size=batch_size,
                 translate_to_english=translate_opt,
+                routing_strategy=bulk_strategy,
             )
             st.session_state["active_bulk_job_id"] = queued_job["job_id"]
             st.success(

@@ -23,6 +23,7 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 - **Knowledge Base Intelligence (`core/knowledge_base.py`, `ui/knowledge_base_page.py`, `core/auth.py`):** Environment-backed KB admin authentication (`SWAPDEL_KB_ADMIN_KEY`, failing closed in hosted/public deployments while clearly marking unconfigured local sessions as unauthenticated local-only mode), `.txt`/`.md`/`.csv` upload, chunking, `all-MiniLM-L6-v2` embedding caching, top-3 retrieval, and strictly grounded drafts with source citations and insufficiency flags (never auto-sent).
 - **Bulk CSV Processing & Background Job Queue (`core/bulk_processor.py`, `core/bulk_jobs.py`, `ui/bulk_upload.py`):** Streaming UTF-8 CSV validation (up to `10 MB` / `2,000` rows), non-blocking `ThreadPoolExecutor` background job queue (`BULK_JOB_MAX_WORKERS = 2`) with unique job IDs and SQLite state (`Queued`, `Running`, `Completed`, `Failed`, `Cancelled`), cached model reuse + bounded inference concurrency across jobs, cooperative cancellation, row-level failure isolation, failed-row retries without duplicate processing (`source_row_hash`), live progress/latency tracking, distributions, and downloadable CSV results.
 - **REST API & Webhook Integration (`api/`, `core/webhooks.py`):** FastAPI service sharing the exact same `TicketService`, `ModelManager`, `business_rules`, and SQLite store—exposing `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{ticket_id}`, `PATCH /api/tickets/{ticket_id}`, `GET /api/models`, and `GET /api/health` behind environment-variable API key auth (`SWAPDEL_API_KEY` / `SWAPDEL_API_KEYS`), request-size guards, sliding-window rate limiting, OpenAPI docs (`/docs`), and HMAC-signed outgoing webhooks (`ticket.created`, `ticket.high_priority`, `ticket.needs_review`, `ticket.status_changed`) with bounded retries and SQLite delivery logs.
+- **Dynamic Model Routing & Routing Dashboard (`core/dynamic_routing.py`, `core/model_router.py`, `ui/model_monitor.py`):** Dynamically selects candidate models per task and language using measured evaluation metrics (never invented scores), runtime latency/failure history from SQLite, hardware RAM/CUDA state, and user-selectable strategies (`Balanced`, `Accuracy First`, `Speed First`, `Resource Efficient`), with automatic fallback execution and a live Model Routing Dashboard displaying selected/alternative models, selection reasons, latency, and fallback events.
 - **Human-in-the-Loop, AI Explainability & Append-Only Audit Trail (`core/explainability.py`, `database/sqlite_store.py`, `ui/ticket_queue.py`):** Captures model-native leave-one-span-out occlusion supporting text, alternative categories, uncalibrated confidence margins, and human-review gate explanations without fabricating heuristic claims; persists an append-only SQLite audit log (`ticket_audit_events` protected by update/delete triggers) tracking ticket creation, original AI predictions, routing, priority/status/department changes, human corrections, review decisions, actors, and UTC timestamps rendered chronologically in an expandable Ticket Activity Timeline.
 - **Model Lab Benchmarking & Regression Gate (`core/model_lab.py`, `core/versioning.py`, `ui/model_lab.py`, `ui/model_registry_page.py`):** Side-by-side comparison of Hugging Face checkpoints, immutable commit revisions, and threshold/template configs (`Macro F1`, `Accuracy`, confusion matrices, and latency), generating persisted Markdown/JSON regression reports, warning when a candidate degrades metrics/latency, preserving historical `model_versions` records (`ACTIVE` / `ARCHIVED` / `CANDIDATE` / `REJECTED`), storing per-inference config snapshots + `config_hash`, and requiring explicit human approval (plus regression acknowledgment) before promotion.
 
@@ -73,7 +74,8 @@ Swapdel/
 │   ├── sla.py                  # Configurable SLA targets, deadlines & department metrics
 │   ├── webhooks.py             # Outgoing webhooks with retries & SQLite logs
 │   ├── model_manager.py        # Thread-locked lazy loading, resource caps & CPU/CUDA fallback
-│   ├── model_router.py         # Task-to-model routing
+│   ├── dynamic_routing.py      # Dynamic strategy scoring, hardware/failure guards & fallbacks
+│   ├── model_router.py         # Strategy-aware task & fallback model router
 │   ├── ticket_analyzer.py      # End-to-end analysis orchestration
 │   ├── versioning.py           # Revision pinning, config snapshots & regression gating
 │   ├── bulk_jobs.py            # Non-blocking background CSV job queue, cancel & retries
@@ -103,7 +105,7 @@ Swapdel/
 │   ├── bulk_upload.py          # Non-blocking background CSV jobs, live progress & retries
 │   ├── ticket_queue.py         # Search, filters, details & manual overrides
 │   ├── model_registry_page.py  # Live model state, load/unload controls
-│   ├── model_monitor.py        # Telemetry charts & inference execution logs
+│   ├── model_monitor.py        # Model Routing Dashboard, latency telemetry & fallback logs
 │   ├── knowledge_base_page.py  # Env-protected KB uploads, inspect, delete & re-index
 │   └── model_lab.py            # Model Lab comparison & benchmarking UI
 ├── scripts/
@@ -114,6 +116,7 @@ Swapdel/
     ├── test_api_webhooks.py
     ├── test_bulk_jobs.py
     ├── test_business_rules.py
+    ├── test_dynamic_routing.py
     ├── test_explainability_audit.py
     ├── test_bulk_processing.py
     ├── test_knowledge_base.py

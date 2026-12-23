@@ -12,6 +12,7 @@ from config.settings import (
     BULK_MAX_BATCH_SIZE,
     BULK_MAX_ROWS_PER_UPLOAD,
     BULK_MAX_UPLOAD_MB,
+    DEFAULT_ROUTING_STRATEGY,
 )
 from core.bulk_processor import (
     BulkCSVSpec,
@@ -22,6 +23,7 @@ from core.bulk_processor import (
     iter_csv_batches,
     results_to_csv_bytes,
 )
+from core.dynamic_routing import validate_routing_strategy
 from core.sla import format_utc_timestamp, parse_utc_timestamp
 from core.ticket_analyzer import TicketAnalyzer, validate_ticket_message
 from database.sqlite_store import SQLiteStore
@@ -108,6 +110,7 @@ class BulkJobManager:
         raw_bytes: bytes,
         batch_size: int = BULK_DEFAULT_BATCH_SIZE,
         translate_to_english: bool = False,
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
         spec: Optional[BulkCSVSpec] = None,
     ) -> Dict[str, Any]:
         """Validate CSV, persist job and parsed rows in SQLite, and enqueue without blocking."""
@@ -115,6 +118,7 @@ class BulkJobManager:
             if self._shutdown:
                 raise RuntimeError("BulkJobManager has already been shut down.")
 
+        norm_strategy = validate_routing_strategy(routing_strategy)
         batch_sz = int(batch_size)
         if batch_sz < 1 or batch_sz > BULK_MAX_BATCH_SIZE:
             raise ValueError(f"Batch size must be between 1 and {BULK_MAX_BATCH_SIZE}.")
@@ -152,6 +156,7 @@ class BulkJobManager:
             batch_size=batch_sz,
             translate_to_english=translate_to_english,
             rows=persisted_rows,
+            routing_strategy=norm_strategy,
         )
         self._enqueue(job_id)
         return job_record
@@ -259,6 +264,7 @@ class BulkJobManager:
         sla_targets: Optional[Dict[str, float]],
         unc_thresh: Optional[float],
         hyp_tmpl: Optional[str],
+        routing_strategy: str = DEFAULT_ROUTING_STRATEGY,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[List[Dict[str, Any]]], Dict[str, Any]]:
         row_num = int(row["row_number"])
         if row.get("malformed_error"):
@@ -290,6 +296,7 @@ class BulkJobManager:
                 uncertain_score_threshold=unc_thresh,
                 hypothesis_template=hyp_tmpl,
                 sla_targets=sla_targets,
+                routing_strategy=routing_strategy,
                 include_explainability=False,
             )
             extra: Dict[str, Any] = {
@@ -344,6 +351,7 @@ class BulkJobManager:
         try:
             batch_size = max(1, int(job.get("batch_size") or BULK_DEFAULT_BATCH_SIZE))
             translate = bool(job.get("translate_to_english"))
+            strategy = str(job.get("routing_strategy") or DEFAULT_ROUTING_STRATEGY)
             batch_id = job.get("batch_id")
             sla_targets = self._get_sla_targets() if self._get_sla_targets else None
             unc_thresh, hyp_tmpl = (
@@ -396,6 +404,7 @@ class BulkJobManager:
                         sla_targets=sla_targets,
                         unc_thresh=unc_thresh,
                         hyp_tmpl=hyp_tmpl,
+                        routing_strategy=strategy,
                     )
                     if rec is not None and events is not None:
                         seen_in_chunk.add(r_hash)
