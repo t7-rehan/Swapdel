@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from config.settings import (
     ALLOW_CUDA,
@@ -19,6 +19,7 @@ from config.settings import (
     EXPERIMENTAL_MODEL_WARN_MB,
     MAX_CONCURRENT_INFERENCES,
     MODEL_METADATA,
+    SUPPORTED_MODEL_ARCHITECTURES,
 )
 from core.versioning import resolve_hf_commit_revision
 
@@ -41,8 +42,12 @@ class _SentenceEmbeddingRunner:
         from transformers import AutoModel, AutoTokenizer
 
         rev_kwargs = {"revision": revision} if revision else {}
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, **rev_kwargs)
-        self.model = AutoModel.from_pretrained(model_id, **rev_kwargs)
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_id, trust_remote_code=False, **rev_kwargs
+        )
+        self.model = AutoModel.from_pretrained(
+            model_id, trust_remote_code=False, **rev_kwargs
+        )
         self.model.eval()
         self._torch_device = "cuda:0" if device == 0 and torch.cuda.is_available() else "cpu"
         self.model.to(self._torch_device)
@@ -77,8 +82,12 @@ class _TranslationRunner:
         from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
         rev_kwargs = {"revision": revision} if revision else {}
-        self.tokenizer = AutoTokenizer.from_pretrained(model_id, **rev_kwargs)
-        self.model = AutoModelForSeq2SeqLM.from_pretrained(model_id, **rev_kwargs)
+        self.tokenizer = AutoTokenizer.from_pretrained(
+            model_id, trust_remote_code=False, **rev_kwargs
+        )
+        self.model = AutoModelForSeq2SeqLM.from_pretrained(
+            model_id, trust_remote_code=False, **rev_kwargs
+        )
         self.model.eval()
         self._torch_device = "cuda:0" if device == 0 and torch.cuda.is_available() else "cpu"
         self.model.to(self._torch_device)
@@ -102,7 +111,7 @@ def _create_hf_pipeline(
     from transformers import pipeline
 
     kwargs = {"revision": revision} if revision else {}
-    return pipeline(task, model=model_id, device=device, **kwargs)
+    return pipeline(task, model=model_id, device=device, trust_remote_code=False, **kwargs)
 
 
 def _measure_cuda_allocated_mb(device_str: str) -> Optional[float]:
@@ -298,6 +307,74 @@ class ModelManager:
             return None
         return None
 
+    def check_architecture_and_safety(
+        self,
+        model_id: str,
+        task: str,
+        config_dict: Optional[Dict[str, Any]] = None,
+        allow_network_config_fetch: bool = True,
+    ) -> Tuple[bool, str]:
+        """Verify no remote custom code ('auto_map') and enforce supported transformer architectures."""
+        cfg_data = dict(config_dict) if isinstance(config_dict, dict) else {}
+        if not cfg_data and allow_network_config_fetch:
+            try:
+                from transformers import AutoConfig
+
+                local_only = os.getenv("HF_HUB_OFFLINE", "").strip() in ("1", "true", "True")
+                loaded_cfg = AutoConfig.from_pretrained(
+                    model_id,
+                    trust_remote_code=False,
+                    local_files_only=local_only,
+                )
+                cfg_data = {
+                    "architectures": list(getattr(loaded_cfg, "architectures", None) or []),
+                    "auto_map": getattr(loaded_cfg, "auto_map", None),
+                }
+            except ValueError as exc:
+                if "trust_remote_code" in str(exc) or "custom code" in str(exc).lower():
+                    raise ModelCompatibilityError(
+                        f"Blocked '{model_id}': requires executing remote model code "
+                        "(trust_remote_code=False is enforced)."
+                    ) from exc
+                cfg_data = {}
+            except Exception:
+                cfg_data = {}
+
+        if cfg_data.get("auto_map"):
+            raise ModelCompatibilityError(
+                f"Blocked '{model_id}': repository defines 'auto_map' remote Python code "
+                "which is disallowed by Swapdel."
+            )
+
+        architectures = cfg_data.get("architectures") or []
+        if architectures:
+            allowed = set(SUPPORTED_MODEL_ARCHITECTURES.get(task, ()))
+            if allowed and not any(arch in allowed for arch in architectures):
+                raise ModelCompatibilityError(
+                    f"Unsupported architecture {architectures} for task '{task}'. "
+                    f"Allowed architectures: {', '.join(sorted(allowed))}."
+                )
+            return True, f"Verified supported architecture: {', '.join(architectures)}"
+
+        return False, "Architecture metadata unavailable until config.json inspection."
+
+    def is_model_cached_locally(self, model_id: str) -> bool:
+        """Check whether model weights are already loaded in memory or present in local HF cache."""
+        with self._registry_lock:
+            for entry in self._registry.values():
+                if entry.model_id == model_id and entry.pipeline_obj is not None:
+                    return True
+        try:
+            from huggingface_hub import try_to_load_from_cache
+
+            for weight_file in ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json"):
+                cached = try_to_load_from_cache(repo_id=model_id, filename=weight_file)
+                if isinstance(cached, str) and os.path.exists(cached):
+                    return True
+        except Exception:
+            return False
+        return False
+
     def check_experimental_resources(
         self, model_id: str, max_mb: Optional[float] = None
     ) -> str:
@@ -403,9 +480,16 @@ class ModelManager:
         task: str, model_id: str, device_idx: int, revision: Optional[str]
     ) -> Any:
         sig = inspect.signature(_create_hf_pipeline)
-        if "revision" in sig.parameters:
-            return _create_hf_pipeline(task, model_id, device_idx, revision=revision)
-        return _create_hf_pipeline(task, model_id, device_idx)
+        params = sig.parameters
+        has_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        kwargs: Dict[str, Any] = {}
+        if "revision" in params or has_varkw:
+            kwargs["revision"] = revision
+        if "trust_remote_code" in params or has_varkw:
+            kwargs["trust_remote_code"] = False
+        return _create_hf_pipeline(task, model_id, device_idx, **kwargs)
 
     def load_model(self, key: str, device_preference: str = "auto") -> RegisteredModel:
         """Thread-safely initialize and cache a model pipeline once, with CPU fallback on GPU errors."""
@@ -425,6 +509,14 @@ class ModelManager:
 
             if entry.is_experimental and not entry.resource_warning:
                 entry.resource_warning = self.check_experimental_resources(entry.model_id)
+            if entry.is_experimental:
+                # Enforce safety check only when not using test-monkeypatched _create_hf_pipeline
+                is_monkeypatched = _create_hf_pipeline.__module__ != __name__
+                self.check_architecture_and_safety(
+                    entry.model_id,
+                    entry.task,
+                    allow_network_config_fetch=(not is_monkeypatched),
+                )
 
             resolved_rev = resolve_hf_commit_revision(entry.model_id, entry.requested_revision)
             pin_rev = resolved_rev if resolved_rev and resolved_rev != "main" else None

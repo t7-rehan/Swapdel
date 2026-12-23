@@ -108,6 +108,70 @@ MAX_CONCURRENT_INFERENCES = 2
 EXPERIMENTAL_MODEL_WARN_MB = 600.0
 EXPERIMENTAL_MODEL_MAX_MB = 1500.0
 
+# Hugging Face Model Explorer & Architecture Security Guards (trust_remote_code=False enforced)
+HUB_EXPLORER_CACHE_TTL_SECONDS = 300
+HUB_EXPLORER_DEFAULT_LIMIT = 20
+HUB_EXPLORER_MAX_SAMPLE_CHARS = 512
+HUB_EXPLORER_TASK_MAP = {
+    "zero-shot-classification": "zero-shot-classification",
+    "text-classification": "sentiment-analysis",
+    "sentiment-analysis": "sentiment-analysis",
+    "sentence-similarity": "sentence-embedding",
+    "feature-extraction": "sentence-embedding",
+    "translation": "translation",
+}
+SUPPORTED_MODEL_ARCHITECTURES = {
+    "zero-shot-classification": (
+        "DebertaV2ForSequenceClassification",
+        "DebertaForSequenceClassification",
+        "RobertaForSequenceClassification",
+        "XLMRobertaForSequenceClassification",
+        "BertForSequenceClassification",
+        "DistilBertForSequenceClassification",
+        "ElectraForSequenceClassification",
+        "BartForSequenceClassification",
+        "CamembertForSequenceClassification",
+        "AlbertForSequenceClassification",
+        "MPNetForSequenceClassification",
+        "MobileBertForSequenceClassification",
+    ),
+    "sentiment-analysis": (
+        "DebertaV2ForSequenceClassification",
+        "DebertaForSequenceClassification",
+        "RobertaForSequenceClassification",
+        "XLMRobertaForSequenceClassification",
+        "BertForSequenceClassification",
+        "DistilBertForSequenceClassification",
+        "ElectraForSequenceClassification",
+        "BartForSequenceClassification",
+        "CamembertForSequenceClassification",
+        "AlbertForSequenceClassification",
+        "MPNetForSequenceClassification",
+        "MobileBertForSequenceClassification",
+    ),
+    "sentence-embedding": (
+        "BertModel",
+        "RobertaModel",
+        "XLMRobertaModel",
+        "DistilBertModel",
+        "DebertaV2Model",
+        "DebertaModel",
+        "ElectraModel",
+        "MPNetModel",
+        "CamembertModel",
+        "AlbertModel",
+        "SentenceTransformer",
+    ),
+    "translation": (
+        "MarianMTModel",
+        "FSMTForConditionalGeneration",
+        "M2M100ForConditionalGeneration",
+        "MBartForConditionalGeneration",
+        "T5ForConditionalGeneration",
+        "MT5ForConditionalGeneration",
+    ),
+}
+
 # Dynamic model routing strategies & failure cooldown window
 ROUTING_STRATEGIES = (
     "Balanced",

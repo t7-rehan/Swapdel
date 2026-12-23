@@ -76,12 +76,16 @@ def render() -> None:
                 tag = "Experimental" if m["is_experimental"] else "Production"
                 return f"{m['display_name']} · {m['model_id']} [{tag}]"
 
+            lab_ms_key = f"lab_models_{selected_task}"
+            default_sel = (
+                None if lab_ms_key in st.session_state else list(key_to_meta.keys())[:2]
+            )
             selected_keys = st.multiselect(
                 "Compatible Models (select 2 or more)",
                 options=list(key_to_meta.keys()),
-                default=list(key_to_meta.keys())[:2],
+                default=default_sel,
                 format_func=_fmt_model,
-                key=f"lab_models_{selected_task}",
+                key=lab_ms_key,
             )
 
             dataset_name = st.selectbox(
@@ -140,6 +144,16 @@ def render() -> None:
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Model registration failed: {exc}")
+
+            if st.button(
+                "Browse Hugging Face Explorer →",
+                key="lab_browse_explorer_btn",
+                type="secondary",
+                width="stretch",
+            ):
+                st.session_state["registry_subview"] = "Hugging Face Model Explorer"
+                st.session_state["active_page"] = "Model Registry"
+                st.rerun()
 
     # --- Preview Held-Out Evaluation Dataset ---
     with st.expander(f"Inspect {dataset_name} ({len(dataset)} labeled samples)"):

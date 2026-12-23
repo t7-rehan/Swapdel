@@ -6,20 +6,44 @@ import pandas as pd
 import streamlit as st
 
 from ui.components import badge_html, get_ticket_service, render_html, render_page_header
+from ui.model_explorer import render_explorer_section
 
 
 def render() -> None:
-    """Render the Model Registry page from live ModelManager state."""
+    """Render the Model Registry page with Installed Models and Hugging Face Explorer."""
     service = get_ticket_service()
 
     render_page_header(
         "Model Registry",
-        "Inspect active English and multilingual Hugging Face pipelines, hardware placement, and initialization latency.",
-        eyebrow="Infrastructure",
+        "Inspect active pipelines, manage candidate promotions, and safely discover public Hugging Face Hub models.",
+        eyebrow="Infrastructure & Discovery",
     )
 
     if flash := st.session_state.pop("registry_flash", None):
         st.success(flash)
+
+    subview = st.session_state.get("registry_subview", "Installed Registry & Versions")
+    sv1, sv2, _ = st.columns([1.4, 1.4, 2.2])
+    if sv1.button(
+        "Installed Registry & Versions",
+        key="reg_subview_installed",
+        type="primary" if subview == "Installed Registry & Versions" else "secondary",
+        width="stretch",
+    ):
+        st.session_state["registry_subview"] = "Installed Registry & Versions"
+        st.rerun()
+    if sv2.button(
+        "Hugging Face Model Explorer",
+        key="reg_subview_explorer",
+        type="primary" if subview == "Hugging Face Model Explorer" else "secondary",
+        width="stretch",
+    ):
+        st.session_state["registry_subview"] = "Hugging Face Model Explorer"
+        st.rerun()
+
+    if subview == "Hugging Face Model Explorer":
+        render_explorer_section(service)
+        return
 
     models = service.get_registered_models(include_experimental=False)
     for row_start in range(0, len(models), 2):

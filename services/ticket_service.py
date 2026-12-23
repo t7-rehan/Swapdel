@@ -46,6 +46,7 @@ from core.bulk_processor import (
 )
 from core.dynamic_routing import detect_hardware_context, validate_routing_strategy
 from core.explainability import generate_classification_explanation
+from core.hub_explorer import HubModelExplorer, run_controlled_explorer_inference
 from core.knowledge_base import (
     KBRetrievalResult,
     KnowledgeBaseEngine,
@@ -109,6 +110,7 @@ class TicketService:
             self._analyzer._router.set_store(self._store)
         self._kb = KnowledgeBaseEngine(manager=self._manager, store=self._store)
         self._webhooks = webhooks or WebhookDispatcher(store=self._store)
+        self._hub_explorer = HubModelExplorer()
         self._bulk_jobs = BulkJobManager(
             analyzer=self._analyzer,
             store=self._store,
@@ -1284,10 +1286,20 @@ class TicketService:
         return self._manager.list_models(include_experimental=True)
 
     def register_lab_model(
-        self, model_id: str, task: str, validate_now: bool = False
+        self,
+        model_id: str,
+        task: str,
+        validate_now: bool = False,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Dynamically register (and optionally validate/load) a Hugging Face model for Model Lab."""
-        entry = self._manager.register_experimental_model(model_id=model_id, task=task)
+        entry = self._manager.register_experimental_model(
+            model_id=model_id,
+            task=task,
+            display_name=display_name,
+            description=description,
+        )
         if validate_now:
             self._manager.validate_model_compatibility(entry.key, device_preference="cpu")
         return {
@@ -1298,6 +1310,116 @@ class TicketService:
             "status": "Loaded" if entry.pipeline_obj is not None else "Unloaded",
             "device": entry.device,
         }
+
+    # --- Hugging Face Model Explorer ---
+
+    def discover_hub_models(
+        self,
+        search: str = "",
+        task_filter: str = "All",
+        size_filter: str = "Any",
+        language_filter: str = "Any",
+        license_filter: str = "Any",
+        min_downloads: int = 0,
+        framework_filter: str = "Any",
+        sort: str = "downloads",
+        limit: int = 20,
+    ) -> Dict[str, Any]:
+        """Discover public Hugging Face Hub models with filters and TTL metadata caching."""
+        return self._hub_explorer.discover_models(
+            search=search,
+            task_filter=task_filter,
+            size_filter=size_filter,
+            language_filter=language_filter,
+            license_filter=license_filter,
+            min_downloads=min_downloads,
+            framework_filter=framework_filter,
+            sort=sort,
+            limit=limit,
+        )
+
+    def get_hub_model_details(self, model_id: str) -> Dict[str, Any]:
+        """Inspect Hub model metadata, architecture allowlist, and resource needs without downloading weights."""
+        return self._hub_explorer.get_model_details(model_id, manager=self._manager)
+
+    def clear_hub_explorer_cache(self) -> None:
+        """Clear cached Hugging Face Hub metadata queries."""
+        self._hub_explorer.clear_cache()
+
+    def check_hub_model_compatibility(
+        self,
+        model_id: str,
+        task: str,
+        device_preference: str = "cpu",
+        confirmed_download: bool = False,
+    ) -> Dict[str, Any]:
+        """Verify safety, architecture support, download confirmation, and task schema compatibility."""
+        self._manager.validate_model_spec(model_id, task)
+        meta: Dict[str, Any] = {}
+        try:
+            meta = self.get_hub_model_details(model_id)
+        except Exception:
+            meta = {}
+        if meta.get("safety_block_reason"):
+            raise ValueError(str(meta["safety_block_reason"]))
+
+        cfg_dict = {"architectures": meta.get("architectures", [])}
+        if meta.get("has_remote_code"):
+            cfg_dict["auto_map"] = {"blocked": True}
+
+        already_cached = self._manager.is_model_cached_locally(model_id)
+        if not already_cached and not confirmed_download:
+            size_hint = (
+                f" (~{meta['size_mb']:.1f} MB weights)" if meta.get("size_mb") is not None else ""
+            )
+            raise ValueError(
+                f"Explicit confirmation required before downloading '{model_id}'{size_hint}."
+            )
+
+        self._manager.check_experimental_resources(model_id)
+        _, arch_msg = self._manager.check_architecture_and_safety(
+            model_id, task, config_dict=cfg_dict or None
+        )
+        entry = self._manager.register_experimental_model(model_id=model_id, task=task)
+        self._manager.validate_model_compatibility(entry.key, device_preference=device_preference)
+        return {
+            "compatible": True,
+            "model_key": entry.key,
+            "model_id": entry.model_id,
+            "task": entry.task,
+            "device": entry.device,
+            "load_time_ms": round(float(entry.load_time_ms or 0.0), 2),
+            "weights_memory_mb": (
+                round(float(entry.weights_memory_mb), 1)
+                if entry.weights_memory_mb is not None
+                else None
+            ),
+            "architecture_note": arch_msg,
+        }
+
+    def run_hub_controlled_inference_test(
+        self,
+        model_id: str,
+        task: str,
+        sample_text: str = "",
+        device_preference: str = "cpu",
+        confirmed_download: bool = False,
+    ) -> Dict[str, Any]:
+        """Run one bounded controlled inference test after safety and download confirmation checks."""
+        meta: Dict[str, Any] = {}
+        try:
+            meta = self.get_hub_model_details(model_id)
+        except Exception:
+            meta = {}
+        return run_controlled_explorer_inference(
+            manager=self._manager,
+            model_id=model_id,
+            swapdel_task=task,
+            sample_text=sample_text,
+            device_preference=device_preference,
+            confirmed_download=confirmed_download,
+            metadata=meta,
+        )
 
     def is_cuda_available(self) -> bool:
         """Return whether CUDA GPU execution is available on this machine."""
