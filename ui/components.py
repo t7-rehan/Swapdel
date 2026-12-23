@@ -17,6 +17,7 @@ NAV_PAGES = [
     "Model Registry",
     "Model Monitor",
     "Model Lab",
+    "Model Playground",
 ]
 
 

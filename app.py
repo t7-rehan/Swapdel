@@ -17,6 +17,7 @@ from ui import (
     model_monitor,
     model_registry_page,
     new_ticket,
+    playground,
     ticket_queue,
 )
 from ui.components import NAV_PAGES, render_navigation
@@ -40,6 +41,7 @@ PAGE_RENDERERS = {
     "Model Registry": model_registry_page.render,
     "Model Monitor": model_monitor.render,
     "Model Lab": model_lab.render,
+    "Model Playground": playground.render,
 }
 
 active_page = st.session_state.get("active_page", "Overview")

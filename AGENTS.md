@@ -24,10 +24,10 @@ No models are trained from scratch. Production routing uses centralized lazy loa
 - **Access Control & Secrets:** API auth (`SWAPDEL_API_KEY` / `SWAPDEL_API_KEYS`), KB admin auth (`SWAPDEL_KB_ADMIN_KEY` / fail-closed in public/hosted mode), and webhook HMAC signing (`SWAPDEL_WEBHOOK_SECRET`) come exclusively from environment variables.
 
 ## 4. Actual Codebase Structure
-- `app.py` — Streamlit 8-page frontend (`Overview`, `New Ticket`, `Bulk Upload`, `Ticket Queue`, `Knowledge Base`, `Model Registry`, `Model Monitor`, `Model Lab`).
+- `app.py` — Streamlit 9-page frontend (`Overview`, `New Ticket`, `Bulk Upload`, `Ticket Queue`, `Knowledge Base`, `Model Registry`, `Model Monitor`, `Model Lab`, `Model Playground`).
 - `api/` — FastAPI REST layer (`app.py`, `schemas.py`, `security.py`) sharing `TicketService`, `ModelManager`, and `SQLiteStore`.
 - `config/` — Centralized settings, model metadata, SLA defaults, and thresholds (`settings.py`).
-- `core/` — Core AI & rules modules (`auth.py`, `bulk_jobs.py`, `bulk_processor.py`, `business_rules.py`, `dynamic_routing.py`, `explainability.py`, `hub_explorer.py`, `knowledge_base.py`, `language_detector.py`, `model_lab.py`, `model_manager.py`, `model_router.py`, `similarity.py`, `sla.py`, `ticket_analyzer.py`, `versioning.py`, `webhooks.py`).
+- `core/` — Core AI & rules modules (`auth.py`, `bulk_jobs.py`, `bulk_processor.py`, `business_rules.py`, `dynamic_routing.py`, `explainability.py`, `hub_explorer.py`, `knowledge_base.py`, `language_detector.py`, `model_lab.py`, `model_manager.py`, `model_router.py`, `playground.py`, `similarity.py`, `sla.py`, `ticket_analyzer.py`, `versioning.py`, `webhooks.py`).
 - `database/` — SQLite persistence, migrations, append-only ticket audit events (`ticket_audit_events`), dynamic model routing logs (`routing_events`), background bulk job/row tracking (`bulk_jobs`, `bulk_job_rows`), DB-level pagination, and batch transactions (`sqlite_store.py`).
 - `evaluation/` — Dev eval set (`dev_dataset.py`), held-out Model Lab set (`lab_dataset.py`), multilingual eval (`multilingual_dataset.py`), metrics, and benchmark CLI.
 - `services/` — Shared orchestration layer (`ticket_service.py`).

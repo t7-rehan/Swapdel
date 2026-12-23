@@ -31,6 +31,7 @@ def test_all_pages_render_clean_html_without_code_blocks(monkeypatch):
         "Model Registry",
         "Model Monitor",
         "Model Lab",
+        "Model Playground",
         "Overview",
     ]:
         at.button(key=f"nav_{page}").click().run()

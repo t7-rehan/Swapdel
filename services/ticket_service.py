@@ -62,6 +62,10 @@ from core.model_lab import (
 )
 from core.model_manager import ModelManager, get_model_manager
 from core.model_router import ModelRouter
+from core.playground import (
+    run_playground_comparison,
+    run_playground_inference,
+)
 from core.similarity import rank_similar_tickets
 from core.sla import (
     compute_sla_dashboard_metrics,
@@ -1419,6 +1423,42 @@ class TicketService:
             device_preference=device_preference,
             confirmed_download=confirmed_download,
             metadata=meta,
+        )
+
+    # --- AI Model Playground (Independent of Customer Support Workflows) ---
+
+    def run_playground_model(
+        self,
+        model_key: str,
+        text: str,
+        params: Optional[Dict[str, Any]] = None,
+        device_preference: str = "cpu",
+    ) -> Dict[str, Any]:
+        """Run isolated model inference in the Playground without touching tickets or production routing."""
+        return run_playground_inference(
+            manager=self._manager,
+            model_key=model_key,
+            text=text,
+            params=params,
+            device_preference=device_preference,
+        )
+
+    def compare_playground_models(
+        self,
+        model_key_a: str,
+        model_key_b: str,
+        text: str,
+        params: Optional[Dict[str, Any]] = None,
+        device_preference: str = "cpu",
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Run identical Playground input through two compatible models side by side."""
+        return run_playground_comparison(
+            manager=self._manager,
+            model_key_a=model_key_a,
+            model_key_b=model_key_b,
+            text=text,
+            params=params,
+            device_preference=device_preference,
         )
 
     def is_cuda_available(self) -> bool:

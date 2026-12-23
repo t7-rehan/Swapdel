@@ -25,6 +25,7 @@ Customer support teams receive high volumes of unstructured complaints and inqui
 - **REST API & Webhook Integration (`api/`, `core/webhooks.py`):** FastAPI service sharing the exact same `TicketService`, `ModelManager`, `business_rules`, and SQLite store—exposing `POST /api/tickets`, `GET /api/tickets`, `GET /api/tickets/{ticket_id}`, `PATCH /api/tickets/{ticket_id}`, `GET /api/models`, and `GET /api/health` behind environment-variable API key auth (`SWAPDEL_API_KEY` / `SWAPDEL_API_KEYS`), request-size guards, sliding-window rate limiting, OpenAPI docs (`/docs`), and HMAC-signed outgoing webhooks (`ticket.created`, `ticket.high_priority`, `ticket.needs_review`, `ticket.status_changed`) with bounded retries and SQLite delivery logs.
 - **Dynamic Model Routing & Routing Dashboard (`core/dynamic_routing.py`, `core/model_router.py`, `ui/model_monitor.py`):** Dynamically selects candidate models per task and language using measured evaluation metrics (never invented scores), runtime latency/failure history from SQLite, hardware RAM/CUDA state, and user-selectable strategies (`Balanced`, `Accuracy First`, `Speed First`, `Resource Efficient`), with automatic fallback execution and a live Model Routing Dashboard displaying selected/alternative models, selection reasons, latency, and fallback events.
 - **Hugging Face Model Explorer (`core/hub_explorer.py`, `ui/model_explorer.py`, `ui/model_registry_page.py`):** Searches public Hugging Face Hub models via `HfApi` with TTL metadata caching and filtering (task, size, language, license, downloads, framework), enforces supported transformer architectures + `trust_remote_code=False`, requires explicit download confirmation with estimated RAM/size warnings, and supports direct registration, Model Lab handoff, compatibility probes, and controlled inference tests.
+- **AI Model Playground (`core/playground.py`, `ui/playground.py`):** Standalone developer sandbox (`Model Playground` page) reusing `ModelManager` to run arbitrary text with task-specific parameters (`candidate_labels`, `hypothesis_template`, `multi_label`, `return_all_scores`, `max_new_tokens`), inspect separate cold-load vs. inference latency, device, revision, and weights footprint, compare two compatible models side-by-side, and replay/export/clear session experiments without touching support queues or production slots.
 - **Human-in-the-Loop, AI Explainability & Append-Only Audit Trail (`core/explainability.py`, `database/sqlite_store.py`, `ui/ticket_queue.py`):** Captures model-native leave-one-span-out occlusion supporting text, alternative categories, uncalibrated confidence margins, and human-review gate explanations without fabricating heuristic claims; persists an append-only SQLite audit log (`ticket_audit_events` protected by update/delete triggers) tracking ticket creation, original AI predictions, routing, priority/status/department changes, human corrections, review decisions, actors, and UTC timestamps rendered chronologically in an expandable Ticket Activity Timeline.
 - **Model Lab Benchmarking & Regression Gate (`core/model_lab.py`, `core/versioning.py`, `ui/model_lab.py`, `ui/model_registry_page.py`):** Side-by-side comparison of Hugging Face checkpoints, immutable commit revisions, and threshold/template configs (`Macro F1`, `Accuracy`, confusion matrices, and latency), generating persisted Markdown/JSON regression reports, warning when a candidate degrades metrics/latency, preserving historical `model_versions` records (`ACTIVE` / `ARCHIVED` / `CANDIDATE` / `REJECTED`), storing per-inference config snapshots + `config_hash`, and requiring explicit human approval (plus regression acknowledgment) before promotion.
 
@@ -83,6 +84,7 @@ Swapdel/
 │   ├── bulk_jobs.py            # Non-blocking background CSV job queue, cancel & retries
 │   ├── bulk_processor.py       # Streaming CSV validation, batch processing & export
 │   ├── model_lab.py            # Side-by-side benchmarking & CSV export
+│   ├── playground.py           # Standalone Model Playground engine & experiment export
 │   ├── similarity.py           # Cosine similarity & top-K duplicate ranking
 │   ├── knowledge_base.py       # TXT/MD/CSV parsing, KB caching & grounded drafting
 │   └── language_detector.py    # EN / HI / MR detection & unsupported guard
@@ -110,7 +112,8 @@ Swapdel/
 │   ├── model_explorer.py       # Public HF Hub search, safety guards & controlled test UI
 │   ├── model_monitor.py        # Model Routing Dashboard, latency telemetry & fallback logs
 │   ├── knowledge_base_page.py  # Env-protected KB uploads, inspect, delete & re-index
-│   └── model_lab.py            # Model Lab comparison & benchmarking UI
+│   ├── model_lab.py            # Model Lab comparison & benchmarking UI
+│   └── playground.py           # Developer AI Model Playground & side-by-side compare UI
 ├── scripts/
 │   └── seed_sample_db.py       # Sanitized synthetic SQLite demo database generator
 ├── data/
@@ -129,6 +132,7 @@ Swapdel/
     ├── test_model_manager.py
     ├── test_model_router.py
     ├── test_multilingual.py
+    ├── test_playground.py
     ├── test_similarity.py
     ├── test_ticket_service.py
     ├── test_ui_html.py
