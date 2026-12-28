@@ -24,12 +24,12 @@ class SQLiteStore:
 
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
         self.init_db()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(
             str(self.db_path), timeout=15.0, check_same_thread=False
         )
@@ -54,6 +54,11 @@ class SQLiteStore:
     def init_db(self) -> None:
         """Create and migrate tickets, inference_events, and ticket_feedback tables."""
         with self._connect() as conn:
+            try:
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.execute("PRAGMA synchronous = NORMAL")
+            except sqlite3.OperationalError:
+                pass
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS tickets (
@@ -2080,6 +2085,19 @@ class SQLiteStore:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_embedding_status_rows(self) -> List[Dict[str, Any]]:
+        """Return lightweight per-ticket language & stored embedding version in one SQL query."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.id, COALESCE(t.detected_language, 'en') AS detected_language,
+                       e.model_id, e.model_version
+                FROM tickets t
+                LEFT JOIN ticket_embeddings e ON e.ticket_id = t.id
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+
     def update_duplicate_relation(
         self,
         ticket_id: int,
@@ -2099,11 +2117,64 @@ class SQLiteStore:
             conn.commit()
             return cur.rowcount > 0
 
-    def list_inference_events(self) -> List[Dict[str, Any]]:
-        """Return all logged inference events ordered newest-first."""
+    def list_inference_events(
+        self, limit: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """Return stored inference events ordered newest-first, optionally bounded by limit."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM inference_events ORDER BY id DESC").fetchall()
+            if limit is not None:
+                rows = conn.execute(
+                    "SELECT * FROM inference_events ORDER BY id DESC LIMIT ?",
+                    (max(1, int(limit)),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM inference_events ORDER BY id DESC"
+                ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_inference_event_stats(self) -> Dict[str, Any]:
+        """Compute exact aggregate telemetry across all inference events via SQLite."""
+        with self._connect() as conn:
+            summary_row = conn.execute(
+                """
+                SELECT
+                    SUM(CASE WHEN status = 'SUCCESS' THEN 1 ELSE 0 END) AS total_success,
+                    SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS total_failed,
+                    AVG(CASE WHEN status = 'SUCCESS' THEN inference_time_ms END) AS avg_inference_ms,
+                    AVG(CASE WHEN status = 'SUCCESS' AND model_loading_time_ms > 0 THEN model_loading_time_ms END) AS avg_cold_load_ms
+                FROM inference_events
+                """
+            ).fetchone()
+            model_rows = conn.execute(
+                """
+                SELECT
+                    model_id,
+                    COUNT(*) AS requests,
+                    AVG(inference_time_ms) AS avg_latency_ms,
+                    MAX(inference_time_ms) AS max_latency_ms,
+                    AVG(model_loading_time_ms) AS avg_load_ms
+                FROM inference_events
+                WHERE status = 'SUCCESS'
+                GROUP BY model_id
+                ORDER BY requests DESC, avg_latency_ms ASC
+                """
+            ).fetchall()
+            return {
+                "total_success": int(summary_row["total_success"] or 0) if summary_row else 0,
+                "total_failed": int(summary_row["total_failed"] or 0) if summary_row else 0,
+                "avg_inference_ms": (
+                    float(summary_row["avg_inference_ms"])
+                    if summary_row and summary_row["avg_inference_ms"] is not None
+                    else None
+                ),
+                "avg_cold_load_ms": (
+                    float(summary_row["avg_cold_load_ms"])
+                    if summary_row and summary_row["avg_cold_load_ms"] is not None
+                    else None
+                ),
+                "per_model": [dict(r) for r in model_rows],
+            }
 
     def insert_kb_document(
         self,

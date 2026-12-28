@@ -743,6 +743,7 @@ def render_similar_tickets_panel(
                 width="stretch",
             ):
                 service.confirm_duplicate_relation(cur_id, tid, "CONFIRMED_DUPLICATE")
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Confirmed Ticket #{cur_id} is related/duplicate of Ticket #{tid} (original records preserved)."
                 )
@@ -754,6 +755,7 @@ def render_similar_tickets_panel(
                 width="stretch",
             ):
                 service.confirm_duplicate_relation(cur_id, tid, "NOT_DUPLICATE")
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Marked Ticket #{cur_id} as distinct from Ticket #{tid}."
                 )

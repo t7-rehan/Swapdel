@@ -220,6 +220,7 @@ class ModelManager:
         self._max_experimental_model_mb = float(max_experimental_model_mb)
         self._registry_lock = threading.RLock()
         self._model_locks: Dict[str, threading.Lock] = {}
+        self._cuda_available_cache: Optional[bool] = None
         self._inference_semaphore = threading.BoundedSemaphore(
             max(1, int(max_concurrent_inferences))
         )
@@ -249,10 +250,15 @@ class ModelManager:
 
     @staticmethod
     def is_cuda_available() -> bool:
-        """Check CUDA availability without importing torch at app startup."""
+        """Check CUDA availability once per process without repeated torch probes."""
+        cached = getattr(ModelManager, "_cuda_available_global", None)
+        if cached is not None:
+            return bool(cached)
         import torch
 
-        return bool(torch.cuda.is_available())
+        avail = bool(torch.cuda.is_available())
+        ModelManager._cuda_available_global = avail
+        return avail
 
     def _resolve_device_index(self, device_preference: str = "auto") -> int:
         """Resolve device index (-1 CPU, 0 CUDA) with safe default to CPU."""
@@ -444,6 +450,44 @@ class ModelManager:
             self._registry[key] = entry
             self._model_locks.setdefault(key, threading.Lock())
         return entry
+
+    def register_experimental_preset(
+        self,
+        model_id: str,
+        task: str,
+        display_name: Optional[str] = None,
+        description: Optional[str] = None,
+        revision: str = "main",
+    ) -> RegisteredModel:
+        """Register an experimental preset without blocking on Hub network requests; checked at load time."""
+        cleaned_id = self.validate_model_spec(model_id, task)
+        req_rev = (revision or "main").strip() or "main"
+        suffix = f"@{req_rev}" if req_rev != "main" else ""
+        key = f"lab::{task}::{cleaned_id}{suffix}"
+        with self._registry_lock:
+            for existing in self._registry.values():
+                if (
+                    existing.model_id == cleaned_id
+                    and existing.task == task
+                    and existing.requested_revision == req_rev
+                ):
+                    return existing
+            entry = RegisteredModel(
+                key=key,
+                display_name=display_name or cleaned_id.split("/")[-1],
+                model_id=cleaned_id,
+                task=task,
+                description=description or f"Experimental {task} model registered in Model Lab.",
+                hf_url=f"https://huggingface.co/{cleaned_id}",
+                is_experimental=True,
+                requested_revision=req_rev,
+                resolved_revision="unpinned",
+                version_label="lab-preset",
+                resource_warning="",
+            )
+            self._registry[key] = entry
+            self._model_locks.setdefault(key, threading.Lock())
+            return entry
 
     def set_active_model_version(
         self,

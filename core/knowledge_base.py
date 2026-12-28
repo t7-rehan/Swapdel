@@ -272,7 +272,9 @@ class KnowledgeBaseEngine:
         self._chunk_cache_spec = None
 
     def _embed_text(self, text: str, bypass_cache: bool = False) -> List[float]:
-        cache_key = (EMBEDDING_MODEL_ID, EMBEDDING_MODEL_VERSION, text.strip())
+        # Key by SHA-256 digest so customer text strings are never held in shared singleton RAM
+        digest = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+        cache_key = (EMBEDDING_MODEL_ID, EMBEDDING_MODEL_VERSION, digest)
         if not bypass_cache and cache_key in self._query_cache:
             return self._query_cache[cache_key]
 

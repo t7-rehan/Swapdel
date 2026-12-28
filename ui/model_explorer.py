@@ -122,6 +122,7 @@ def render_explorer_section(service) -> None:
             )
             if c_btn2.button("Clear Cache", type="secondary", key="exp_clear_cache", width="stretch"):
                 service.clear_hub_explorer_cache()
+                st.session_state.pop("_explorer_detail_memo", None)
                 st.session_state["explorer_flash"] = "Cleared cached Hugging Face Hub metadata."
                 st.rerun()
 
@@ -230,16 +231,27 @@ def render_explorer_section(service) -> None:
     active_id = target_id.strip()
     if inspect_btn and active_id:
         st.session_state["explorer_selected_model_id"] = active_id
+        st.session_state.pop("_explorer_detail_memo", None)
 
     if not active_id:
         return
 
     detail: Dict[str, Any] = {}
     detail_err = ""
-    try:
-        detail = service.get_hub_model_details(active_id)
-    except Exception as exc:
-        detail_err = str(exc)
+    detail_memo = st.session_state.get("_explorer_detail_memo") or {}
+    if not inspect_btn and detail_memo.get("model_id") == active_id:
+        detail = detail_memo["detail"]
+        detail_err = detail_memo["error"]
+    else:
+        try:
+            detail = service.get_hub_model_details(active_id)
+        except Exception as exc:
+            detail_err = str(exc)
+        st.session_state["_explorer_detail_memo"] = {
+            "model_id": active_id,
+            "detail": detail,
+            "error": detail_err,
+        }
 
     if detail_err:
         st.warning(f"Live Hub metadata unavailable for `{active_id}`: {detail_err}")

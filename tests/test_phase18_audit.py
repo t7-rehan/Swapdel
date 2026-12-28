@@ -252,3 +252,38 @@ def test_sanitized_sample_db_generator_preserves_existing_db(tmp_path):
     assert count == 2
     with pytest.raises(FileExistsError):
         seed_sanitized_db(target, overwrite=False)
+
+
+def test_frontend_performance_optimizations_preserve_accuracy(tmp_path):
+    from unittest.mock import patch
+
+    store = SQLiteStore(db_path=tmp_path / "perf_checks.db")
+    mgr = _APIFakeManager()
+    service = TicketService(
+        analyzer=TicketAnalyzer(router=ModelRouter(manager=mgr)),
+        store=store,
+        manager=mgr,
+    )
+    res1 = service.create_ticket("Double charge on card order 101.")
+    res2 = service.create_ticket("Refund not received for order 102.")
+    tid1, tid2 = res1["ticket_id"], res2["ticket_id"]
+
+    # Simulate stale/missing embedding version cleanly
+    store.upsert_ticket_embedding(tid2, "sentence-transformers/all-MiniLM-L6-v2", "stale-v0", [1.0, 0.0])
+    assert service.count_stale_embeddings() == 1
+
+    # auto_backfill=False must NOT invoke ensure_all_embeddings during read-only UI render
+    with patch.object(service, "ensure_all_embeddings", side_effect=AssertionError("should not backfill")) as _:
+        matches = service.find_similar_tickets(tid1, similarity_threshold=0.0, auto_backfill=False)
+        assert isinstance(matches, list)
+
+    # Inference event SQL aggregation matches bounded history
+    stats = service.get_inference_event_stats()
+    assert stats["total_success"] >= 2
+    bounded = service.list_inference_events(limit=1)
+    assert len(bounded) == 1
+
+    # Overview single-pass fetch agrees with SLA & review metrics
+    ov = service.get_overview_dashboard_data()
+    assert ov["sla_metrics"]["total_tickets"] == 2
+    assert ov["review_analytics"]["total_tickets"] == 2

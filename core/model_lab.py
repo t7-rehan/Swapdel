@@ -71,9 +71,10 @@ def _percentile(values: List[float], pct: float) -> float:
 
 
 def ensure_lab_presets(manager: ModelManager) -> None:
-    """Register baseline experimental comparison models without altering production keys."""
+    """Register baseline experimental comparison models lazily without blocking on Hub I/O."""
+    reg_fn = getattr(manager, "register_experimental_preset", manager.register_experimental_model)
     for item in LAB_PRESET_CANDIDATES:
-        manager.register_experimental_model(
+        reg_fn(
             model_id=item["model_id"],
             task=item["task"],
             display_name=item["display_name"],

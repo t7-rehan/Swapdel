@@ -424,15 +424,14 @@ class TicketService:
         return updated_count
 
     def count_stale_embeddings(self) -> int:
-        """Return count of tickets lacking up-to-date embeddings for their language's model."""
-        tickets = self._store.list_tickets()
+        """Return count of tickets lacking up-to-date embeddings in one SQL query."""
+        rows = self._store.get_embedding_status_rows()
         stale_count = 0
-        for t in tickets:
+        for row in rows:
             _, model_id, ver = self._embedding_spec_for_language(
-                t.get("detected_language") or "en"
+                row.get("detected_language") or "en"
             )
-            emb = self._store.get_ticket_embedding(int(t["id"]))
-            if not emb or emb["model_id"] != model_id or emb["model_version"] != ver:
+            if row.get("model_id") != model_id or row.get("model_version") != ver:
                 stale_count += 1
         return stale_count
 
@@ -441,6 +440,7 @@ class TicketService:
         ticket_id: int,
         similarity_threshold: float = SIMILARITY_THRESHOLD,
         limit: int = TOP_SIMILAR_LIMIT,
+        auto_backfill: bool = True,
     ) -> List[Dict[str, Any]]:
         """Retrieve top-K semantically similar existing tickets without comparing self."""
         ticket = self._store.get_ticket(ticket_id)
@@ -449,10 +449,11 @@ class TicketService:
 
         lang_code = ticket.get("detected_language") or "en"
         _, emb_model_id, emb_ver = self._embedding_spec_for_language(lang_code)
-        try:
-            self.ensure_all_embeddings(language_code=lang_code)
-        except Exception:
-            pass
+        if auto_backfill:
+            try:
+                self.ensure_all_embeddings(language_code=lang_code)
+            except Exception:
+                pass
         emb_row = self._store.get_ticket_embedding(ticket_id)
         if not emb_row:
             return []
@@ -1184,22 +1185,43 @@ class TicketService:
         return self._store.set_sla_targets(targets)
 
     def get_ticket_sla(
-        self, ticket: Dict[str, Any], now: Optional[datetime] = None
+        self,
+        ticket: Dict[str, Any],
+        now: Optional[datetime] = None,
+        sla_targets: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Evaluate real-time SLA status and countdown for a stored ticket."""
-        return evaluate_ticket_sla(
-            ticket, sla_targets=self.get_sla_targets(), now=now
-        )
+        targets = sla_targets if sla_targets is not None else self.get_sla_targets()
+        return evaluate_ticket_sla(ticket, sla_targets=targets, now=now)
 
     def get_sla_dashboard_metrics(
-        self, now: Optional[datetime] = None
+        self,
+        now: Optional[datetime] = None,
+        tickets: Optional[List[Dict[str, Any]]] = None,
+        sla_targets: Optional[Dict[str, float]] = None,
     ) -> Dict[str, Any]:
         """Compute SLA approaching, overdue, critical, awaiting-response, and department metrics."""
+        ticket_rows = tickets if tickets is not None else self._store.list_tickets()
+        targets = sla_targets if sla_targets is not None else self.get_sla_targets()
         return compute_sla_dashboard_metrics(
-            self._store.list_tickets(),
-            sla_targets=self.get_sla_targets(),
+            ticket_rows,
+            sla_targets=targets,
             now=now,
         )
+
+    def get_overview_dashboard_data(
+        self, now: Optional[datetime] = None
+    ) -> Dict[str, Any]:
+        """Load tickets and SLA targets once per render to power Overview analytics cleanly."""
+        tickets = self._store.list_tickets()
+        sla_targets = self.get_sla_targets()
+        return {
+            "sla_targets": sla_targets,
+            "sla_metrics": self.get_sla_dashboard_metrics(
+                now=now, tickets=tickets, sla_targets=sla_targets
+            ),
+            "review_analytics": self.get_review_analytics(tickets=tickets),
+        }
 
     def mark_ticket_responded(
         self, ticket_id: int, ticket_status: str = "In Progress", actor: str = "agent"
@@ -1653,9 +1675,15 @@ class TicketService:
         """Clear all cached model pipelines."""
         self._manager.clear_cache()
 
-    def list_inference_events(self) -> List[Dict[str, Any]]:
-        """Return all stored inference events."""
-        return self._store.list_inference_events()
+    def list_inference_events(
+        self, limit: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
+        """Return stored inference events, optionally bounded by limit."""
+        return self._store.list_inference_events(limit=limit)
+
+    def get_inference_event_stats(self) -> Dict[str, Any]:
+        """Return SQL-aggregated inference counts and latencies across all logs."""
+        return self._store.get_inference_event_stats()
 
     def list_feedback_records(self) -> List[Dict[str, Any]]:
         """Return stored human-review feedback records for evaluation."""
@@ -1699,9 +1727,11 @@ class TicketService:
             "top_department": top_dept,
         }
 
-    def get_review_analytics(self) -> Dict[str, Any]:
+    def get_review_analytics(
+        self, tickets: Optional[List[Dict[str, Any]]] = None
+    ) -> Dict[str, Any]:
         """Compute human-in-the-loop feedback metrics strictly from SQLite data."""
-        tickets = self._store.list_tickets()
+        tickets = tickets if tickets is not None else self._store.list_tickets()
         total = len(tickets)
         reviewed = [t for t in tickets if t["human_review_status"] == "REVIEWED"]
         accepted = [t for t in reviewed if t.get("review_outcome") == "ACCEPTED"]

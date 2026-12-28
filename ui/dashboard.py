@@ -154,8 +154,10 @@ def render() -> None:
     render_pipeline_flow(last_res["analysis"] if last_res else None)
 
     st.markdown('<div class="section-kicker">SLA &amp; Urgency Operations</div>', unsafe_allow_html=True)
-    sla_metrics = service.get_sla_dashboard_metrics()
-    sla_targets = service.get_sla_targets()
+    ov_data = service.get_overview_dashboard_data()
+    sla_metrics = ov_data["sla_metrics"]
+    sla_targets = ov_data["sla_targets"]
+    analytics = ov_data["review_analytics"]
     render_metric_strip(
         [
             {
@@ -251,7 +253,6 @@ def render() -> None:
                     st.caption("No open critical, approaching, or overdue tickets at this time.")
 
     st.markdown('<div class="section-kicker">Human Review Queue & Workspace Snapshot</div>', unsafe_allow_html=True)
-    analytics = service.get_review_analytics()
     render_metric_strip(
         [
             {

@@ -35,56 +35,9 @@ MODEL_SHORT_LABELS = {
 }
 
 
-def _render_routing_dashboard(service) -> None:
-    """Render Model Routing Dashboard: live candidate planner, executed routing log, and fallbacks."""
-    metrics = service.get_routing_dashboard_metrics()
-    hw = metrics["hardware"]
-    ram_txt = f"{hw['available_ram_mb']:.0f} MB free" if hw.get("available_ram_mb") else "RAM n/a"
-
-    render_html(
-        f"""
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
-                <div>
-                    <div class="saas-label">Active Execution Hardware</div>
-                    <div class="saas-meta">Target device: <strong>{html.escape(str(hw['preferred_device']).upper())}</strong> &middot; CUDA available: {'Yes' if hw['cuda_available'] else 'No'} &middot; {html.escape(ram_txt)}</div>
-                </div>
-                <div class="saas-badge-row">
-                    {badge_html(f"Device: {str(hw['preferred_device']).upper()}", "blue")}
-                    {badge_html(ram_txt, "gray")}
-                </div>
-            </div>
-        </div>
-        """
-    )
-
-    avg_lat_str = f"{metrics['avg_latency_ms']:.1f} ms" if metrics["avg_latency_ms"] is not None else "—"
-    render_metric_strip(
-        [
-            {
-                "label": "Routed Model Calls",
-                "value": str(metrics["total_routed"]),
-                "meta": "Persisted dynamic selections",
-            },
-            {
-                "label": "Fallback Events",
-                "value": str(metrics["fallback_count"]),
-                "meta": "Recovered primary errors",
-            },
-            {
-                "label": "Avg Routed Latency",
-                "value": avg_lat_str,
-                "meta": "Measured execution duration",
-            },
-            {
-                "label": "Top Strategy Used",
-                "value": str(metrics["top_strategy"]),
-                "meta": "Most frequent active policy",
-            },
-        ]
-    )
-
-    st.markdown('<div class="section-kicker">Interactive Routing Strategy Planner</div>', unsafe_allow_html=True)
+@st.fragment
+def _render_routing_planner_fragment(service) -> None:
+    """Scoped fragment so planner changes avoid re-running full Monitor DB queries."""
     with st.container(border=True):
         c1, c2, c3 = st.columns([1.2, 1.0, 1.3])
         p_task = c1.selectbox(
@@ -136,6 +89,59 @@ def _render_routing_dashboard(service) -> None:
             for idx, c in enumerate(plan["ranked_candidates"])
         ]
         st.dataframe(pd.DataFrame(cand_rows), width="stretch", hide_index=True)
+
+
+def _render_routing_dashboard(service) -> None:
+    """Render Model Routing Dashboard: live candidate planner, executed routing log, and fallbacks."""
+    metrics = service.get_routing_dashboard_metrics()
+    hw = metrics["hardware"]
+    ram_txt = f"{hw['available_ram_mb']:.0f} MB free" if hw.get("available_ram_mb") else "RAM n/a"
+
+    render_html(
+        f"""
+        <div class="saas-card saas-card-sm">
+            <div class="saas-flex-between">
+                <div>
+                    <div class="saas-label">Active Execution Hardware</div>
+                    <div class="saas-meta">Target device: <strong>{html.escape(str(hw['preferred_device']).upper())}</strong> &middot; CUDA available: {'Yes' if hw['cuda_available'] else 'No'} &middot; {html.escape(ram_txt)}</div>
+                </div>
+                <div class="saas-badge-row">
+                    {badge_html(f"Device: {str(hw['preferred_device']).upper()}", "blue")}
+                    {badge_html(ram_txt, "gray")}
+                </div>
+            </div>
+        </div>
+        """
+    )
+
+    avg_lat_str = f"{metrics['avg_latency_ms']:.1f} ms" if metrics["avg_latency_ms"] is not None else "—"
+    render_metric_strip(
+        [
+            {
+                "label": "Routed Model Calls",
+                "value": str(metrics["total_routed"]),
+                "meta": "Persisted dynamic selections",
+            },
+            {
+                "label": "Fallback Events",
+                "value": str(metrics["fallback_count"]),
+                "meta": "Recovered primary errors",
+            },
+            {
+                "label": "Avg Routed Latency",
+                "value": avg_lat_str,
+                "meta": "Measured execution duration",
+            },
+            {
+                "label": "Top Strategy Used",
+                "value": str(metrics["top_strategy"]),
+                "meta": "Most frequent active policy",
+            },
+        ]
+    )
+
+    st.markdown('<div class="section-kicker">Interactive Routing Strategy Planner</div>', unsafe_allow_html=True)
+    _render_routing_planner_fragment(service)
 
     events = metrics["events"]
     fallback_rows = metrics["fallback_rows"]
@@ -209,9 +215,11 @@ def _render_routing_dashboard(service) -> None:
 
 
 def _render_inference_telemetry(service) -> None:
-    """Render raw SQLite inference_events telemetry, charts, and execution logs."""
-    events = service.list_inference_events()
-    if not events:
+    """Render SQL-aggregated inference telemetry, charts, and bounded execution logs."""
+    stats = service.get_inference_event_stats()
+    total_success = stats["total_success"]
+    total_failed = stats["total_failed"]
+    if total_success == 0 and total_failed == 0:
         render_html(
             """
             <div class="empty-state">
@@ -222,16 +230,11 @@ def _render_inference_telemetry(service) -> None:
         )
         return
 
-    df = pd.DataFrame(events)
-    success_df = df[df["status"] == "SUCCESS"]
-    failed_df = df[df["status"] == "FAILED"]
-
-    total_success = len(success_df)
-    total_failed = len(failed_df)
-    avg_inf = f"{success_df['inference_time_ms'].mean():.1f} ms" if total_success else "—"
-    non_zero_loads = success_df[success_df["model_loading_time_ms"] > 0]["model_loading_time_ms"]
+    avg_inf = f"{stats['avg_inference_ms']:.1f} ms" if stats["avg_inference_ms"] is not None else "—"
     avg_load = (
-        f"{non_zero_loads.mean():.1f} ms" if not non_zero_loads.empty else "0.0 ms (Cached)"
+        f"{stats['avg_cold_load_ms']:.1f} ms"
+        if stats["avg_cold_load_ms"] is not None
+        else "0.0 ms (Cached)"
     )
 
     render_metric_strip(
@@ -259,23 +262,15 @@ def _render_inference_telemetry(service) -> None:
         ]
     )
 
-    if not success_df.empty:
+    if stats["per_model"]:
         col_l, col_r = st.columns([1.2, 1])
+        perf = pd.DataFrame(stats["per_model"])
+        perf["model"] = perf["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
+        perf["avg_latency_ms"] = perf["avg_latency_ms"].round(1)
+        perf["max_latency_ms"] = perf["max_latency_ms"].round(1)
+        perf["avg_load_ms"] = perf["avg_load_ms"].round(1)
         with col_l:
             st.markdown('<div class="section-kicker">Individual Model Performance</div>', unsafe_allow_html=True)
-            perf = (
-                success_df.groupby("model_id", as_index=False)
-                .agg(
-                    requests=("id", "count"),
-                    avg_latency_ms=("inference_time_ms", "mean"),
-                    max_latency_ms=("inference_time_ms", "max"),
-                    avg_load_ms=("model_loading_time_ms", "mean"),
-                )
-            )
-            perf["model"] = perf["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
-            perf["avg_latency_ms"] = perf["avg_latency_ms"].round(1)
-            perf["max_latency_ms"] = perf["max_latency_ms"].round(1)
-            perf["avg_load_ms"] = perf["avg_load_ms"].round(1)
             perf_view = perf[
                 ["model", "requests", "avg_latency_ms", "max_latency_ms", "avg_load_ms"]
             ].rename(
@@ -291,16 +286,12 @@ def _render_inference_telemetry(service) -> None:
 
         with col_r:
             st.markdown('<div class="section-kicker">Average Inference Latency (ms)</div>', unsafe_allow_html=True)
-            chart_df = (
-                success_df.assign(
-                    model=success_df["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
-                )
-                .groupby("model")["inference_time_ms"]
-                .mean()
-            )
+            chart_df = perf.set_index("model")["avg_latency_ms"]
             st.bar_chart(chart_df)
 
-    st.markdown('<div class="section-kicker">Execution History</div>', unsafe_allow_html=True)
+    events = service.list_inference_events(limit=250)
+    df = pd.DataFrame(events)
+    st.markdown('<div class="section-kicker">Recent Execution History (Latest 250)</div>', unsafe_allow_html=True)
     if "model_revision" not in df.columns:
         df["model_revision"] = ""
     if "config_hash" not in df.columns:

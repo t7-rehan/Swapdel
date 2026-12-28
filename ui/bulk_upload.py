@@ -257,9 +257,21 @@ def render() -> None:
     spec = None
     raw_bytes = b""
     if uploaded is not None:
+        import hashlib
+
         raw_bytes = uploaded.getvalue()
+        csv_sig = (
+            uploaded.name,
+            len(raw_bytes),
+            hashlib.sha256(raw_bytes).hexdigest(),
+        )
         try:
-            spec = service.inspect_bulk_csv(uploaded.name, raw_bytes)
+            cached_csv = st.session_state.get("_bulk_csv_spec_cache")
+            if cached_csv and cached_csv.get("sig") == csv_sig:
+                spec = cached_csv["spec"]
+            else:
+                spec = service.inspect_bulk_csv(uploaded.name, raw_bytes)
+                st.session_state["_bulk_csv_spec_cache"] = {"sig": csv_sig, "spec": spec}
             ref_info = ", ".join(
                 name
                 for name, present in [

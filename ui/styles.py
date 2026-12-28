@@ -1,8 +1,10 @@
 """Centralized design system and CSS tokens for Swapdel's light-mode AI SaaS UI."""
 
 SWAPDEL_CSS = """
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
 
 :root {
     --bg-canvas: #F8FAFC;
@@ -60,7 +62,7 @@ SWAPDEL_CSS = """
     --dur-hover: 180ms;
     --dur-modal: 240ms;
     --dur-enter: 280ms;
-    --transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    --transition: border-color var(--dur-hover) var(--ease-out), box-shadow var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
 }
 
 /* ============================================================
@@ -661,7 +663,6 @@ section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
         transform var(--dur-hover) var(--ease-out),
         border-color var(--dur-hover) var(--ease-out),
         box-shadow var(--dur-hover) var(--ease-out);
-    animation: swapdelFadeSlideIn var(--dur-enter) var(--ease-out) both;
     margin-bottom: 0.9rem;
 }
 
@@ -880,7 +881,6 @@ section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
     box-shadow: var(--shadow-card);
     overflow: hidden;
     margin-bottom: 1.25rem;
-    animation: swapdelFadeSlideIn var(--dur-enter) var(--ease-out) both;
     transition: border-color var(--dur-hover) var(--ease-out), box-shadow var(--dur-hover) var(--ease-out);
 }
 

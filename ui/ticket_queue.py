@@ -91,24 +91,109 @@ def render() -> None:
     elif active_view == "Corrected":
         review_outcome_arg = "CORRECTED"
 
-    tickets = service.filter_tickets(
-        search_query=search_q or None,
-        category=None if cat_filter == "All" else cat_filter,
-        department=None if dept_filter == "All" else dept_filter,
-        priority=None if prio_filter == "All" else prio_filter,
-        ticket_status=None if status_filter == "All" else status_filter,
-        human_review_status=review_status_arg,
-        review_outcome=review_outcome_arg,
+    filter_sig = (
+        active_view,
+        search_q or "",
+        cat_filter,
+        dept_filter,
+        prio_filter,
+        status_filter,
     )
-    sla_by_id = {t["id"]: service.get_ticket_sla(t) for t in tickets}
+    if st.session_state.get("queue_filter_sig") != filter_sig:
+        st.session_state["queue_filter_sig"] = filter_sig
+        st.session_state["queue_page_num"] = 1
+
+    pg_col1, pg_col2, pg_col3, pg_col4 = st.columns([1.2, 2.2, 0.8, 0.8], vertical_alignment="bottom")
+    page_size = pg_col1.selectbox(
+        "Rows per page",
+        [25, 50, 100],
+        index=0,
+        key="queue_page_size",
+    )
+    current_page = max(1, int(st.session_state.get("queue_page_num", 1)))
+
+    sla_targets = service.get_sla_targets()
     if active_view == "Critical / SLA At-Risk":
-        tickets = [
+        all_filtered = service.filter_tickets(
+            search_query=search_q or None,
+            category=None if cat_filter == "All" else cat_filter,
+            department=None if dept_filter == "All" else dept_filter,
+            priority=None if prio_filter == "All" else prio_filter,
+            ticket_status=None if status_filter == "All" else status_filter,
+            human_review_status=review_status_arg,
+            review_outcome=review_outcome_arg,
+        )
+        all_sla = {
+            t["id"]: service.get_ticket_sla(t, sla_targets=sla_targets)
+            for t in all_filtered
+        }
+        matching_risk = [
             t
-            for t in tickets
+            for t in all_filtered
             if t["suggested_priority"] == "Critical"
-            or sla_by_id[t["id"]]["sla_status"] in ("Overdue", "Approaching")
-            or sla_by_id[t["id"]]["escalation_status"] in ("Escalated", "Recommended")
+            or all_sla[t["id"]]["sla_status"] in ("Overdue", "Approaching")
+            or all_sla[t["id"]]["escalation_status"] in ("Escalated", "Recommended")
         ]
+        total_matches = len(matching_risk)
+        total_pages = max(1, (total_matches + page_size - 1) // page_size)
+        current_page = min(current_page, total_pages)
+        st.session_state["queue_page_num"] = current_page
+        offset = (current_page - 1) * page_size
+        tickets = matching_risk[offset : offset + page_size]
+        sla_by_id = {t["id"]: all_sla[t["id"]] for t in tickets}
+    else:
+        _, total_matches = service.filter_tickets_paginated(
+            search_query=search_q or None,
+            category=None if cat_filter == "All" else cat_filter,
+            department=None if dept_filter == "All" else dept_filter,
+            priority=None if prio_filter == "All" else prio_filter,
+            ticket_status=None if status_filter == "All" else status_filter,
+            human_review_status=review_status_arg,
+            review_outcome=review_outcome_arg,
+            limit=1,
+            offset=0,
+        )
+        total_pages = max(1, (total_matches + page_size - 1) // page_size)
+        current_page = min(current_page, total_pages)
+        st.session_state["queue_page_num"] = current_page
+        offset = (current_page - 1) * page_size
+        tickets, total_matches = service.filter_tickets_paginated(
+            search_query=search_q or None,
+            category=None if cat_filter == "All" else cat_filter,
+            department=None if dept_filter == "All" else dept_filter,
+            priority=None if prio_filter == "All" else prio_filter,
+            ticket_status=None if status_filter == "All" else status_filter,
+            human_review_status=review_status_arg,
+            review_outcome=review_outcome_arg,
+            limit=page_size,
+            offset=offset,
+        )
+        sla_by_id = {
+            t["id"]: service.get_ticket_sla(t, sla_targets=sla_targets)
+            for t in tickets
+        }
+
+    start_idx = offset + 1 if total_matches > 0 else 0
+    end_idx = min(offset + len(tickets), total_matches)
+    pg_col2.caption(
+        f"Showing {start_idx}–{end_idx} of {total_matches} ticket(s) · Page {current_page} / {total_pages}"
+    )
+    if pg_col3.button(
+        "← Prev",
+        key="queue_prev_page",
+        disabled=(current_page <= 1),
+        width="stretch",
+    ):
+        st.session_state["queue_page_num"] = current_page - 1
+        st.rerun()
+    if pg_col4.button(
+        "Next →",
+        key="queue_next_page",
+        disabled=(current_page >= total_pages),
+        width="stretch",
+    ):
+        st.session_state["queue_page_num"] = current_page + 1
+        st.rerun()
 
     if not tickets:
         render_html(
@@ -217,7 +302,9 @@ def render() -> None:
         lang_code = ticket.get("detected_language") or "en"
         trans_msg = ticket.get("translated_message") or ""
         trans_model = ticket.get("translation_model_id") or ""
-        ticket_sla = service.get_ticket_sla(ticket)
+        ticket_sla = sla_by_id.get(ticket["id"]) or service.get_ticket_sla(
+            ticket, sla_targets=sla_targets
+        )
         urgency_signals = json.loads(ticket.get("urgency_signals_json") or "[]")
         urgency_evidence = json.loads(ticket.get("urgency_evidence_json") or "[]")
         priority_basis = ticket.get("priority_basis") or "Deterministic Business Rule"
@@ -313,6 +400,7 @@ def render() -> None:
                     reviewer_notes=notes_input,
                     approve_ai=True,
                 )
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Approved AI prediction for Ticket #{ticket['id']}."
                 )
@@ -360,6 +448,7 @@ def render() -> None:
                     reviewer_notes=notes_input,
                     approve_ai=False,
                 )
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Ticket #{ticket['id']} marked REVIEWED ({updated['review_outcome']})."
                 )
@@ -374,6 +463,7 @@ def render() -> None:
                 width="stretch",
             ):
                 service.mark_ticket_responded(ticket["id"], ticket_status="In Progress")
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Recorded initial agent response for Ticket #{ticket['id']}."
                 )
@@ -385,6 +475,7 @@ def render() -> None:
                 width="stretch",
             ):
                 service.escalate_ticket(ticket["id"], escalation_status="Escalated")
+                st.session_state.pop("_tq_panel_memo", None)
                 st.session_state["queue_flash"] = (
                     f"Escalated Ticket #{ticket['id']} under SLA policy."
                 )
@@ -410,10 +501,38 @@ def render() -> None:
         ):
             with st.spinner("Updating ticket embeddings..."):
                 service.ensure_all_embeddings()
+            st.session_state.pop("_tq_panel_memo", None)
             st.session_state["queue_flash"] = f"Updated embeddings for {stale_count} ticket(s)."
             st.rerun()
 
-    similar = service.find_similar_tickets(ticket["id"], similarity_threshold=q_threshold)
+    kb_sig = len(service.list_kb_documents())
+    memo_key = (
+        int(ticket["id"]),
+        str(ticket.get("updated_at") or ""),
+        str(ticket.get("duplicate_status") or ""),
+        str(ticket.get("duplicate_of_ticket_id") or ""),
+        round(float(q_threshold), 2),
+        stale_count,
+        kb_sig,
+    )
+    memo = st.session_state.get("_tq_panel_memo")
+    if memo and memo.get("key") == memo_key:
+        similar = memo["similar"]
+        kb_res = memo["kb_res"]
+        expl = memo["expl"]
+    else:
+        similar = service.find_similar_tickets(
+            ticket["id"], similarity_threshold=q_threshold, auto_backfill=False
+        )
+        kb_res = service.retrieve_kb_for_ticket(ticket)
+        expl = service.get_ticket_explainability(ticket["id"])
+        st.session_state["_tq_panel_memo"] = {
+            "key": memo_key,
+            "similar": similar,
+            "kb_res": kb_res,
+            "expl": expl,
+        }
+
     render_similar_tickets_panel(
         similar_tickets=similar,
         threshold=q_threshold,
@@ -422,11 +541,9 @@ def render() -> None:
         current_ticket=ticket,
     )
 
-    kb_res = service.retrieve_kb_for_ticket(ticket)
     render_kb_solutions_panel(kb_res, key_prefix=f"queue_{ticket['id']}")
 
     # --- Model-Native AI Explainability & Append-Only Chronological Audit Trail ---
-    expl = service.get_ticket_explainability(ticket["id"])
     render_explainability_panel(expl, key_prefix=f"queue_expl_{ticket['id']}")
     if expl.get("attribution_status") == "deferred":
         if st.button(
@@ -436,6 +553,7 @@ def render() -> None:
         ):
             with st.spinner("Measuring span-level occlusion attribution against active model..."):
                 service.explain_ticket_with_attribution(ticket["id"], actor="agent")
+            st.session_state.pop("_tq_panel_memo", None)
             st.session_state["queue_flash"] = (
                 f"Computed model-native span attribution for Ticket #{ticket['id']}."
             )
