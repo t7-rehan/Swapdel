@@ -81,10 +81,10 @@ def render_explorer_section(service) -> None:
     """Render the safe Hugging Face Hub discovery, filter, card, and action UI."""
     render_html(
         """
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
+        <div class="saas-card" style="padding:0.85rem 1.15rem;margin-bottom:0.9rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <span class="saas-meta" style="margin:0;">
-                    <strong>Safe Discovery Policy:</strong> Metadata searches never download model weights. Supported architectures only &middot; <code>trust_remote_code=False</code> enforced &middot; Explicit confirmation required before downloads.
+                    <strong>Safe Discovery Policy:</strong> Metadata searches never download model weights. Supported architectures only · <code>trust_remote_code=False</code> enforced · Explicit confirmation required before downloads.
                 </span>
                 <span class="pill pill-blue">Hub API (Cached)</span>
             </div>
@@ -180,22 +180,22 @@ def render_explorer_section(service) -> None:
                     with st.container(border=True):
                         render_html(
                             f"""
-                            <div class="saas-flex-between">
-                                <span class="saas-label" style="margin:0;">{html.escape(item['author'])} &middot; {html.escape(item['hub_task'])}</span>
+                            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.35rem;">
+                                <span class="saas-label">{html.escape(item['author'])} &middot; {html.escape(item['hub_task'])}</span>
                                 {badge_html(item['safety_status'], safe_tone)}
                             </div>
-                            <div class="saas-title" style="margin-top:0.3rem;">{html.escape(item['model_name'])}</div>
+                            <div style="font-weight:600;font-size:1rem;color:#0F172A;margin-top:0.25rem;">{html.escape(item['model_name'])}</div>
                             <div class="saas-meta"><code>{html.escape(item['model_id'])}</code></div>
-                            <div class="saas-badge-row" style="margin:0.5rem 0;">
+                            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin:0.45rem 0;">
                                 {badge_html(f"Downloads: {_fmt_count(item['downloads'])}", "blue")}
                                 {badge_html(f"Likes: {_fmt_count(item['likes'])}", "gray")}
                                 {badge_html(f"License: {item['license']}", "gray")}
                             </div>
                             <div class="saas-meta"><strong>Size / Resource:</strong> {html.escape(sz_txt)}</div>
                             <div class="saas-meta"><strong>Languages:</strong> {html.escape(langs_txt)} &middot; <strong>Frameworks:</strong> {html.escape(fws_txt)}</div>
-                            <div class="saas-card-footer">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.45rem;padding-top:0.45rem;border-top:1px solid #F1F5F9;">
                                 <span class="saas-meta" style="margin:0;">Updated: {html.escape(item['last_modified'])}</span>
-                                <a href="{html.escape(item['hf_url'])}" target="_blank" class="saas-link">Hugging Face &nearr;</a>
+                                <a href="{html.escape(item['hf_url'])}" target="_blank" style="font-size:0.82rem;font-weight:600;color:#2563EB;text-decoration:none;">Hugging Face &nearr;</a>
                             </div>
                             """
                         )
@@ -298,19 +298,19 @@ def render_explorer_section(service) -> None:
 
     render_html(
         f"""
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
+        <div class="saas-card" style="padding:1rem 1.25rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                     <div class="saas-label">Selected Hub Model &middot; {html.escape(detail['author'])}</div>
                     <div class="saas-value">{html.escape(detail['model_id'])}</div>
                 </div>
-                <div class="saas-badge-row">
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                     {badge_html(detail['safety_status'], 'red' if detail['safety_status'] == 'Blocked' else ('green' if detail['safety_status'].startswith('Safe') else 'amber'))}
                     {badge_html('Local Weights Cached' if detail.get('already_cached_locally') else 'Not Downloaded Yet', 'green' if detail.get('already_cached_locally') else 'blue')}
-                    <a href="{html.escape(detail['hf_url'])}" target="_blank" class="saas-link" style="margin-left:0.25rem;">Open on Hugging Face &nearr;</a>
+                    <a href="{html.escape(detail['hf_url'])}" target="_blank" style="font-size:0.84rem;font-weight:600;color:#2563EB;text-decoration:none;margin-left:0.3rem;">Open on Hugging Face &nearr;</a>
                 </div>
             </div>
-            <div class="saas-meta" style="margin-top:0.55rem;">
+            <div class="saas-meta" style="margin-top:0.5rem;">
                 <strong>Task:</strong> {html.escape(detail['hub_task'])} &middot;
                 <strong>License:</strong> {html.escape(detail['license'])} &middot;
                 <strong>Downloads:</strong> {_fmt_count(detail['downloads'])} &middot;
@@ -462,9 +462,9 @@ def render_explorer_section(service) -> None:
             )
             render_html(
                 f"""
-                <div class="saas-callout">
+                <div class="saas-card" style="padding:0.85rem 1rem;margin-top:0.65rem;background:#F8FAFC;">
                     <div class="saas-label">Controlled Inference Output</div>
-                    <div class="saas-title">{html.escape(last_test['summary'])}</div>
+                    <div style="font-weight:600;color:#0F172A;">{html.escape(last_test['summary'])}</div>
                     <div class="saas-meta">Device: <strong>{html.escape(last_test['device'])}</strong> &middot; Load: {last_test['load_time_ms']:.1f} ms &middot; Inference: {last_test['inference_time_ms']:.1f} ms &middot; Weights: {html.escape(mem_info)}</div>
                 </div>
                 """

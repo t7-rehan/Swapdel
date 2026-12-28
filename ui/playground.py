@@ -58,14 +58,14 @@ def _render_single_run_output(run: Dict[str, Any], title_prefix: str = "") -> No
     heading = f"{title_prefix}{run['display_name']}"
     render_html(
         f"""
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
+        <div class="saas-card" style="padding:1rem 1.2rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
                 <div>
                     <div class="saas-label">{html.escape(run['task'])} &middot; {html.escape(role_tag)}</div>
-                    <div class="saas-title">{html.escape(heading)}</div>
+                    <div style="font-weight:600;font-size:1rem;color:#0F172A;">{html.escape(heading)}</div>
                     <div class="saas-meta"><code>{html.escape(run['model_id'])}</code> &middot; rev <code>{html.escape(rev_short)}</code></div>
                 </div>
-                <div class="saas-badge-row">
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                     {badge_html(status, status_tone)}
                     {badge_html(f"Device: {run['device']}", "blue")}
                 </div>
@@ -201,8 +201,8 @@ def render() -> None:
 
     render_html(
         """
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
+        <div class="saas-card" style="padding:0.8rem 1.15rem;margin-bottom:1rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <span class="saas-meta" style="margin:0;">
                     <strong>Isolated Sandbox:</strong> Reuses Swapdel's shared cached <code>ModelManager</code>. Never persists support tickets or auto-promotes experimental models to production.
                 </span>

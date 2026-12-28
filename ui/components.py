@@ -112,24 +112,8 @@ def render_routing_strategy_selector(service: TicketService, key_prefix: str) ->
     return chosen
 
 
-NAV_GROUPS = [
-    ("Workspace", ["Overview", "New Ticket", "Bulk Upload", "Ticket Queue"]),
-    ("Knowledge & Models", ["Knowledge Base", "Model Registry", "Model Monitor"]),
-    ("Experimentation", ["Model Lab", "Model Playground"]),
-]
-
-assert [p for _, grp in NAV_GROUPS for p in grp] == NAV_PAGES
-
-
-def _page_group(page_name: str) -> str:
-    for group_name, pages in NAV_GROUPS:
-        if page_name in pages:
-            return group_name
-    return "Workspace"
-
-
 def render_navigation(active_page: str) -> str:
-    """Render the light-mode SaaS sidebar navigation shell and slim workspace bar."""
+    """Render the swapdel. wordmark, live model cache pill, and compact pill navigation."""
     service = get_ticket_service()
     models = service.get_registered_models()
     loaded_count = sum(1 for m in models if m["status"] == "Loaded")
@@ -139,72 +123,29 @@ def render_navigation(active_page: str) -> str:
         if loaded_count > 0
         else "AI Router Ready"
     )
-    active_strategy = st.session_state.get(
-        "swapdel_routing_strategy", service.get_routing_strategies()[0]
-    )
-
-    with st.sidebar:
-        render_html(
-            f"""
-            <div class="sidebar-brand-block">
-                <span class="swapdel-wordmark">swapdel<span class="swapdel-wordmark-dot">.</span></span>
-                <span class="swapdel-tagline">Every customer message. Routed intelligently.</span>
-            </div>
-            <div class="sidebar-workspace-card">
-                <div class="sidebar-ws-badge">S</div>
-                <div class="sidebar-ws-info">
-                    <div class="sidebar-ws-name">Support Workspace</div>
-                    <div class="sidebar-ws-status">
-                        <span class="status-dot {dot_class}"></span>
-                        <span>{html.escape(status_label)}</span>
-                    </div>
-                </div>
-            </div>
-            """
-        )
-
-        with st.container(key="sidebar_nav"):
-            for group_label, pages in NAV_GROUPS:
-                render_html(
-                    f'<div class="sidebar-section-label">{html.escape(group_label)}</div>'
-                )
-                for page_name in pages:
-                    btn_type = "primary" if page_name == active_page else "secondary"
-                    if st.button(
-                        page_name,
-                        key=f"nav_{page_name}",
-                        type=btn_type,
-                        width="stretch",
-                    ):
-                        st.session_state["active_page"] = page_name
-                        st.rerun()
-
-        render_html(
-            f"""
-            <div class="sidebar-footer-note">
-                <div><strong>Strategy:</strong> {html.escape(active_strategy)}</div>
-                <div>CPU-safe lazy inference &middot; SQLite storage</div>
-            </div>
-            """
-        )
 
     render_html(
         f"""
-        <div class="swapdel-canvas-bar">
-            <div class="swapdel-breadcrumb">
-                <span>Swapdel</span>
-                <span>/</span>
-                <span>{html.escape(_page_group(active_page))}</span>
-                <span>/</span>
-                <span class="swapdel-breadcrumb-current">{html.escape(active_page)}</span>
+        <div class="swapdel-topbar">
+            <div class="swapdel-brand">
+                <span class="swapdel-wordmark">swapdel<span class="swapdel-wordmark-dot">.</span></span>
+                <span class="swapdel-tagline">Every customer message. Routed intelligently.</span>
             </div>
             <div class="swapdel-status-pill">
                 <span class="status-dot {dot_class}"></span>
-                <span>{html.escape(status_label)} &middot; {html.escape(active_strategy)}</span>
+                <span>{html.escape(status_label)}</span>
             </div>
         </div>
         """
     )
+
+    with st.container(key="nav_strip"):
+        cols = st.columns(len(NAV_PAGES))
+        for col, page_name in zip(cols, NAV_PAGES):
+            btn_type = "primary" if page_name == active_page else "secondary"
+            if col.button(page_name, key=f"nav_{page_name}", type=btn_type):
+                st.session_state["active_page"] = page_name
+                st.rerun()
 
     return active_page
 
@@ -346,28 +287,28 @@ def render_analysis_result(
     translation_block = ""
     if analysis.translated_message:
         translation_block = (
-            f'<div class="saas-meta saas-callout">'
-            f'<strong>English Translation (Agent Aid &middot; {html.escape(analysis.translation_model_id)}):</strong> '
+            f'<div class="saas-meta" style="margin-top:0.55rem; padding:0.6rem 0.75rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
+            f'<strong>English Translation (Agent Aid · {html.escape(analysis.translation_model_id)}):</strong> '
             f'{html.escape(analysis.translated_message)}</div>'
         )
 
     render_html(
         f"""
         <div class="saas-card">
-            <div class="saas-flex-top">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:0.75rem;">
                 <div>
-                    <div class="saas-label">Ticket #{ticket_id} &middot; Routing &amp; SLA Decision</div>
+                    <div class="saas-label">Ticket #{ticket_id} · Routing &amp; SLA Decision</div>
                     <div class="saas-value">{html.escape(analysis.predicted_category)} &rarr; {html.escape(analysis.assigned_department)}</div>
                     <div class="saas-meta"><strong>Original ({html.escape(analysis.language_name)}):</strong> {html.escape(analysis.message)}</div>
                     {translation_block}
-                    <div class="saas-meta"><strong>Priority Reason:</strong> {html.escape(analysis.priority_reason)}</div>
+                    <div class="saas-meta" style="margin-top:0.45rem;"><strong>Priority Reason:</strong> {html.escape(analysis.priority_reason)}</div>
                     <div class="saas-meta"><strong>Rule vs Model Basis:</strong> {html.escape(analysis.priority_basis)} &middot; {html.escape(analysis.priority_confidence_note)}</div>
                     <div class="saas-meta"><strong>Urgency Dimensions &amp; Evidence:</strong> {signals_text} &middot; Evidence: {evidence_text}</div>
                     <div class="saas-meta"><strong>Priority Review Check:</strong> {prio_review_text}</div>
                     <div class="saas-meta"><strong>Category Review Check:</strong> {html.escape(analysis.review_reason)}</div>
                     {sla_line}
                 </div>
-                <div class="saas-badge-row">
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; align-items:center;">
                     {lang_pill} {dept_pill} {prio_pill} {sent_pill} {review_pill}{sla_pill}
                 </div>
             </div>
@@ -401,14 +342,14 @@ def render_analysis_result(
                 <div class="saas-label">Model Execution Telemetry</div>
                 <div class="saas-value">{analysis.inference_time_ms:.1f} ms inference</div>
                 <div class="saas-meta">Initialization time: <strong>{analysis.model_loading_time_ms:.1f} ms</strong></div>
-                <hr class="saas-hr" />
+                <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.85rem 0;" />
                 <div class="saas-meta">
                     <strong>Classifier:</strong> <code>{html.escape(analysis.classifier_model_id)}</code><br/>
-                    Init: {analysis.classifier_load_ms:.1f} ms &middot; Inference: {analysis.classifier_inference_ms:.1f} ms
+                    Init: {analysis.classifier_load_ms:.1f} ms · Inference: {analysis.classifier_inference_ms:.1f} ms
                 </div>
-                <div class="saas-meta">
+                <div class="saas-meta" style="margin-top:0.55rem;">
                     <strong>Sentiment:</strong> <code>{html.escape(analysis.sentiment_model_id)}</code><br/>
-                    Init: {analysis.sentiment_load_ms:.1f} ms &middot; Inference: {analysis.sentiment_inference_ms:.1f} ms
+                    Init: {analysis.sentiment_load_ms:.1f} ms · Inference: {analysis.sentiment_inference_ms:.1f} ms
                 </div>
             </div>
             """
@@ -459,24 +400,24 @@ def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
                 f"{e.get('from_model_id')} -> {e.get('error')}" for e in fb_events
             )
             fb_line = (
-                f'<div class="saas-meta saas-warn-text">'
+                f'<div class="saas-meta" style="color:#B45309;margin-top:0.35rem;">'
                 f'<strong>Fallback Event:</strong> {html.escape(fb_msgs)} (preferred: <code>{html.escape(pref_id)}</code>)</div>'
             )
 
         render_html(
             f"""
-            <div class="saas-card saas-card-sm">
-                <div class="saas-flex-between">
-                    <div class="saas-badge-row">
+            <div class="saas-card" style="padding:0.85rem 1.1rem;margin-bottom:0.5rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                    <div>
                         <span class="saas-label">{html.escape(task_lbl.upper())}</span>
-                        <code>{html.escape(sel_id)}</code>
+                        <span style="font-weight:600;margin-left:0.4rem;"><code>{html.escape(sel_id)}</code></span>
                     </div>
-                    <div class="saas-badge-row">
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                         {fb_badge}
                         {badge_html(f"{lat_ms:.1f} ms", "gray")}
                     </div>
                 </div>
-                <div class="saas-meta"><strong>Selection Reason:</strong> {html.escape(reason)}</div>
+                <div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(reason)}</div>
                 <div class="saas-meta"><strong>Alternatives Evaluated:</strong> <code>{html.escape(alt_str)}</code></div>
                 {fb_line}
             </div>
@@ -544,37 +485,39 @@ def render_explainability_panel(
     spans_html = ""
     if supporting:
         span_items = "".join(
-            f'<div class="saas-span-row">'
-            f'<span class="saas-title">&ldquo;{html.escape(str(sp["text"]))}&rdquo;</span>'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;'
+            f'padding:0.45rem 0.65rem;margin-top:0.35rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
+            f'<span style="font-size:0.88rem;color:#0F172A;">&ldquo;{html.escape(str(sp["text"]))}&rdquo;</span>'
             f'<span class="pill pill-blue">score drop -{float(sp["score_drop"]):.3f} (without span: {float(sp["ablated_score"]):.3f})</span>'
             f'</div>'
             for sp in supporting
         )
-        spans_html = f'<div style="margin-top:0.75rem;"><div class="saas-label">Supporting Text (Model-Native Occlusion)</div>{span_items}</div>'
+        spans_html = f'<div style="margin-top:0.65rem;"><div class="saas-label">Supporting Text (Model-Native Occlusion)</div>{span_items}</div>'
     else:
         spans_html = (
-            f'<div class="saas-meta saas-callout">'
+            f'<div class="saas-meta" style="margin-top:0.6rem;padding:0.55rem 0.7rem;'
+            f'background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
             f'{html.escape(attr_note or "No span attribution data recorded.")}</div>'
         )
 
     render_html(
         f"""
-        <div class="saas-card saas-card-sm">
-            <div class="saas-flex-between">
+        <div class="saas-card" style="padding:1rem 1.25rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                     <div class="saas-label">Model Attribution &amp; Confidence</div>
-                    <div class="saas-title">
-                        {html.escape(pred_cat)} (score {cat_score:.3f} &middot; top-2 margin {margin:.3f})
+                    <div style="font-weight:600;font-size:0.98rem;color:#0F172A;">
+                        {html.escape(pred_cat)} (score {cat_score:.3f} · top-2 margin {margin:.3f})
                     </div>
                     <div class="saas-meta">Candidate measured: <strong>{html.escape(explained_cat)}</strong> &middot; Model: <code>{html.escape(model_id)}</code> &middot; Occlusion time: {attr_time:.1f} ms</div>
                 </div>
-                <div class="saas-badge-row">
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                     {badge_html("Leave-One-Span-Out Occlusion", "blue")}
                 </div>
             </div>
-            <div class="saas-meta">
-                <strong>Alternative categories (uncalibrated):</strong>
-                <div class="saas-badge-row" style="margin-top:0.35rem;">{alt_badges or '<span class="saas-meta">None</span>'}</div>
+            <div style="margin-top:0.55rem;">
+                <span class="saas-meta"><strong>Alternative categories (uncalibrated):</strong></span>
+                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.3rem;">{alt_badges or '<span class="saas-meta">None</span>'}</div>
             </div>
             {spans_html}
         </div>
@@ -587,8 +530,9 @@ def render_explainability_panel(
     checks = rev_expl.get("checks") or []
     if checks:
         check_rows_html = "".join(
-            f'<div class="saas-check-row">'
-            f'<div><strong class="saas-meta" style="color:var(--text-primary);">{html.escape(str(chk["rule"]))}:</strong> '
+            f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;'
+            f'padding:0.4rem 0;border-bottom:1px solid #F1F5F9;">'
+            f'<div><strong style="font-size:0.86rem;color:#0F172A;">{html.escape(str(chk["rule"]))}:</strong> '
             f'<span class="saas-meta">{html.escape(str(chk["detail"]))}</span></div>'
             f'<div>{badge_html(str(chk["status"]), "amber" if "Flag" in str(chk["status"]) or "Review" in str(chk["status"]) else "green")}</div>'
             f'</div>'
@@ -598,8 +542,8 @@ def render_explainability_panel(
         dec_tone = "amber" if decision == "NEEDS_REVIEW" else "green"
         render_html(
             f"""
-            <div class="saas-card saas-card-sm">
-                <div class="saas-flex-between" style="margin-bottom:0.4rem;">
+            <div class="saas-card" style="padding:0.95rem 1.25rem;">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.4rem;">
                     <div class="saas-label">Human-Review Gate Explanation</div>
                     {badge_html(decision or "Evaluated", dec_tone)}
                 </div>
@@ -649,16 +593,16 @@ def render_audit_timeline_panel(
                 )
             render_html(
                 f"""
-                <div class="saas-card saas-card-sm">
-                    <div class="saas-flex-between">
-                        <div class="saas-badge-row">
+                <div class="saas-card" style="padding:0.75rem 1rem;margin-bottom:0.45rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                             <span class="saas-label">#{idx}</span>
                             {badge_html(ev_type, _audit_event_tone(ev_type))}
                             {badge_html(f"Actor: {actor}", "gray")}
                         </div>
                         <span class="saas-meta"><code>{html.escape(ts)} UTC</code></span>
                     </div>
-                    <div class="saas-excerpt" style="color:var(--text-primary);">{html.escape(summary)}</div>
+                    <div style="margin-top:0.35rem;font-size:0.9rem;color:#0F172A;">{html.escape(summary)}</div>
                     {diff_html}
                 </div>
                 """
@@ -671,6 +615,7 @@ def render_similar_tickets_panel(
     key_prefix: str,
     service: Optional[TicketService] = None,
     current_ticket: Optional[Dict[str, Any]] = None,
+    rerun_scope: Optional[str] = None,
 ) -> None:
     """Render semantically similar tickets with human confirmation controls."""
     st.markdown('<div class="section-kicker">Similar Tickets (Semantic Duplicate Check)</div>', unsafe_allow_html=True)
@@ -680,14 +625,14 @@ def render_similar_tickets_panel(
         dup_target = current_ticket.get("duplicate_of_ticket_id")
         if dup_status == "CONFIRMED_DUPLICATE" and dup_target:
             render_html(
-                f'<div class="saas-card saas-card-sm saas-card-warn">'
+                f'<div class="saas-card" style="padding:0.75rem 1.1rem; border-color:#FDE68A; background:#FFFBEB;">'
                 f'<span class="pill pill-amber">Confirmed Related / Duplicate</span> '
                 f'<span class="saas-meta" style="margin-left:0.5rem;">Linked by agent to <strong>Ticket #{int(dup_target)}</strong> (original ticket preserved).</span>'
                 f'</div>'
             )
         elif dup_status == "NOT_DUPLICATE":
             render_html(
-                '<div class="saas-card saas-card-sm">'
+                '<div class="saas-card" style="padding:0.75rem 1.1rem;">'
                 '<span class="pill pill-green">Marked Distinct</span> '
                 '<span class="saas-meta" style="margin-left:0.5rem;">Agent confirmed this ticket is not a duplicate.</span>'
                 '</div>'
@@ -701,7 +646,7 @@ def render_similar_tickets_panel(
     if not similar_tickets:
         render_html(
             f"""
-            <div class="empty-state saas-card-sm">
+            <div class="empty-state" style="padding:1.5rem 1.25rem;">
                 <h4>No similar tickets detected</h4>
                 <p>No existing tickets exceeded the cosine similarity threshold ({threshold:.2f}).</p>
             </div>
@@ -717,9 +662,9 @@ def render_similar_tickets_panel(
         )
         render_html(
             f"""
-            <div class="saas-card saas-card-sm">
-                <div class="saas-flex-between">
-                    <div class="saas-badge-row">
+            <div class="saas-card" style="padding:1rem 1.25rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
                         <strong>Ticket #{tid}</strong>
                         {badge_html(f"Similarity {sim:.3f}", "blue")}
                         {badge_html(match["category"], "gray")}
@@ -727,7 +672,7 @@ def render_similar_tickets_panel(
                         {badge_html(match["ticket_status"], status_tone)}
                     </div>
                 </div>
-                <p class="saas-excerpt">
+                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:#334155; line-height:1.5;">
                     {html.escape(match["original_message"])}
                 </p>
             </div>
@@ -747,6 +692,8 @@ def render_similar_tickets_panel(
                 st.session_state["queue_flash"] = (
                     f"Confirmed Ticket #{cur_id} is related/duplicate of Ticket #{tid} (original records preserved)."
                 )
+                if rerun_scope:
+                    st.rerun(scope=rerun_scope)
                 st.rerun()
             if c2.button(
                 "Not Duplicate",
@@ -759,6 +706,8 @@ def render_similar_tickets_panel(
                 st.session_state["queue_flash"] = (
                     f"Marked Ticket #{cur_id} as distinct from Ticket #{tid}."
                 )
+                if rerun_scope:
+                    st.rerun(scope=rerun_scope)
                 st.rerun()
 
 
@@ -779,7 +728,7 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         reason = getattr(kb_result, "insufficiency_reason", "") or "No relevant KB matches found."
         render_html(
             f"""
-            <div class="empty-state saas-card-sm">
+            <div class="empty-state" style="padding:1.5rem 1.25rem;">
                 <h4>No reliable Knowledge Base solution found</h4>
                 <p>{html.escape(reason)}</p>
             </div>
@@ -792,17 +741,17 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         sim_badge = badge_html(f"Similarity {match['similarity_score']:.3f}", "blue")
         render_html(
             f"""
-            <div class="saas-card saas-card-sm">
-                <div class="saas-flex-between">
+            <div class="saas-card" style="padding:1rem 1.25rem;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
                     <div>
                         <strong>{html.escape(match["title"])}</strong>
                         <span class="saas-meta" style="margin-left:0.5rem;">Source: <code>{html.escape(match["source_filename"])}</code></span>
                     </div>
-                    <div class="saas-badge-row">
+                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
                         {cat_badge} {sim_badge}
                     </div>
                 </div>
-                <p class="saas-excerpt">
+                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:#334155; line-height:1.55;">
                     {html.escape(match["excerpt"])}
                 </p>
             </div>
@@ -815,10 +764,10 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         )
         render_html(
             f"""
-            <div class="saas-card saas-card-sm saas-card-success">
-                <div class="saas-flex-between">
-                    <span class="pill pill-green">Grounded Draft Response &middot; Review Before Sending</span>
-                    <div class="saas-badge-row">{sources_html}</div>
+            <div class="saas-card" style="padding:0.95rem 1.2rem; border-color:#A7F3D0; background:#F0FDF4;">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <span class="pill pill-green">Grounded Draft Response · Review Before Sending</span>
+                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">{sources_html}</div>
                 </div>
             </div>
             """
