@@ -69,7 +69,9 @@ def render() -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        left_act, right_clear, right_submit = st.columns([3.3, 0.85, 1.45])
+        left_act, right_clear, right_submit = st.columns(
+            [3.2, 0.85, 1.45], vertical_alignment="center"
+        )
         with left_act:
             with st.container(key="sample_chips"):
                 chip_cols = st.columns(len(SAMPLE_MESSAGES))
@@ -95,7 +97,9 @@ def render() -> None:
             type="primary",
             width="stretch",
         )
-        ov_opt1, ov_opt2, ov_opt3 = st.columns([1.8, 1.0, 1.1])
+        ov_opt1, ov_opt2, ov_opt3 = st.columns(
+            [1.8, 1.0, 1.1], vertical_alignment="bottom"
+        )
         translate_opt = ov_opt1.checkbox(
             "Translate HI/MR → EN (preserves original text)",
             value=False,

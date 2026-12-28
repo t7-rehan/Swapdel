@@ -48,22 +48,22 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
     frac = min(1.0, done_rows / max(1, total))
 
     err_line = (
-        f'<div class="saas-meta" style="color:#B42318;margin-top:6px;">'
+        f'<div class="saas-meta saas-err-text">'
         f'{html.escape(str(job["error_message"]))}</div>'
         if job.get("error_message")
         else ""
     )
     render_html(
         f"""
-        <div class="saas-card" style="padding:14px 16px;margin:8px 0 12px 0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div class="saas-card saas-card-sm">
+            <div class="saas-flex-between">
                 <div>
                     <div class="saas-label">Background Job</div>
-                    <div style="font-weight:600;font-size:15px;">{html.escape(job_id)} &middot; {html.escape(job['filename'])}</div>
+                    <div class="saas-title">{html.escape(job_id)} &middot; {html.escape(job['filename'])}</div>
                     <div class="saas-meta">Batch size: {int(job['batch_size'])} &middot; Retry runs: {int(job.get('retry_count', 0))} &middot; Created: {html.escape(str(job.get('created_at') or '-'))}</div>
                     {err_line}
                 </div>
-                <div>{badge_html(status, tone)}</div>
+                <div class="saas-badge-row">{badge_html(status, tone)}</div>
             </div>
         </div>
         """
@@ -271,12 +271,12 @@ def render() -> None:
             ) or "None detected"
             render_html(
                 f"""
-                <div class="saas-card" style="padding:0.9rem 1.15rem;">
-                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+                <div class="saas-card saas-card-sm">
+                    <div class="saas-flex-between">
                         <div>
                             <strong>{html.escape(spec.filename)}</strong>
                             <span class="saas-meta" style="margin-left:0.6rem;">
-                                {spec.total_rows} row(s) · Message col: <code>{html.escape(spec.message_col)}</code> · Optional cols: {html.escape(ref_info)}
+                                {spec.total_rows} row(s) &middot; Message col: <code>{html.escape(spec.message_col)}</code> &middot; Optional cols: {html.escape(ref_info)}
                             </span>
                         </div>
                         <span class="pill pill-blue">Ready to Process</span>

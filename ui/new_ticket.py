@@ -51,8 +51,10 @@ def render() -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        col_thresh, col_lang, col_strat, col_tr, col_reset, col_submit = st.columns([1.4, 1.05, 1.25, 1.1, 0.7, 1.15])
-        sim_threshold = col_thresh.slider(
+        opt_thresh, opt_lang, opt_strat, opt_tr = st.columns(
+            [1.35, 1.05, 1.25, 1.1], vertical_alignment="bottom"
+        )
+        sim_threshold = opt_thresh.slider(
             "Duplicate similarity threshold",
             min_value=0.30,
             max_value=0.95,
@@ -60,20 +62,30 @@ def render() -> None:
             step=0.05,
             key="new_ticket_sim_threshold",
         )
-        nt_lang_choice = col_lang.selectbox(
+        nt_lang_choice = opt_lang.selectbox(
             "Language",
             ["Auto-Detect", "en (English)", "hi (Hindi)", "mr (Marathi)"],
             index=0,
             key="new_ticket_lang_override",
         )
-        nt_lang_override = None if nt_lang_choice == "Auto-Detect" else nt_lang_choice.split(" ")[0]
-        with col_strat:
+        nt_lang_override = (
+            None if nt_lang_choice == "Auto-Detect" else nt_lang_choice.split(" ")[0]
+        )
+        with opt_strat:
             nt_strategy = render_routing_strategy_selector(service, "new_ticket")
-        translate_opt = col_tr.checkbox(
+        translate_opt = opt_tr.checkbox(
             "Translate HI/MR → EN",
             value=True,
             key="new_ticket_translate",
             help="Generates an optional English translation for agents while keeping the original message intact.",
+        )
+
+        st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
+        act_note, col_reset, col_submit = st.columns(
+            [3.2, 0.85, 1.35], vertical_alignment="center"
+        )
+        act_note.caption(
+            "Runs classification, sentiment analysis, urgency rules, KB search, and duplicate check."
         )
         col_reset.button("Reset", type="secondary", on_click=_reset_new_ticket, width="stretch")
         submitted = col_submit.button("Submit & Analyze →", type="primary", width="stretch")

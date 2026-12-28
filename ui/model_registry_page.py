@@ -64,23 +64,23 @@ def render() -> None:
                 with st.container(border=True):
                     render_html(
                         f"""
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.4rem; margin-bottom:0.5rem;">
+                        <div class="saas-flex-between" style="margin-bottom:0.45rem;">
                             <span class="saas-label" style="margin:0;">Model {idx} &middot; {html.escape(model['task'])}</span>
-                            <div style="display:flex; gap:0.35rem;">{status_pill} {device_pill}</div>
+                            <div class="saas-badge-row">{status_pill} {device_pill}</div>
                         </div>
                         <div class="saas-value">{html.escape(model['display_name'])}</div>
-                        <div class="saas-meta" style="margin-top:0.35rem;"><code>{html.escape(model['model_id'])}</code></div>
-                        <div class="saas-meta" style="margin-top:0.25rem;">
+                        <div class="saas-meta"><code>{html.escape(model['model_id'])}</code></div>
+                        <div class="saas-meta">
                             Version: <strong>{html.escape(str(model.get('version_label') or 'v1.0'))}</strong> &middot;
                             Ref: <code>{html.escape(str(model.get('requested_revision') or 'main'))}</code> &middot;
                             SHA: <code>{html.escape(str(model.get('resolved_revision') or 'unpinned')[:12])}</code>
                         </div>
-                        <p style="color:#475569; font-size:0.88rem; line-height:1.55; margin:0.7rem 0 0.85rem 0; min-height:66px;">
+                        <p class="registry-desc">
                             {html.escape(model['description'])}
                         </p>
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding-top:0.65rem; border-top:1px solid #F1F5F9; margin-bottom:0.8rem;">
+                        <div class="saas-card-footer" style="margin-bottom:0.75rem;">
                             <span class="saas-meta" style="margin:0;">Init time: <strong>{html.escape(load_str)}</strong></span>
-                            <a href="{html.escape(model['hf_url'])}" target="_blank" style="font-size:0.82rem; font-weight:600; color:#2563EB; text-decoration:none;">Hugging Face &nearr;</a>
+                            <a href="{html.escape(model['hf_url'])}" target="_blank" class="saas-link">Hugging Face &nearr;</a>
                         </div>
                         """
                     )

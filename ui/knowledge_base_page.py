@@ -26,7 +26,7 @@ def render() -> None:
     if sec["auth_configured"]:
         with st.container(border=True):
             st.markdown("**Knowledge Base Admin Authentication**")
-            c_key, c_btn = st.columns([3, 1])
+            c_key, c_btn = st.columns([3, 1], vertical_alignment="bottom")
             entered = c_key.text_input(
                 "KB Admin Key (`SWAPDEL_KB_ADMIN_KEY`)",
                 value=kb_token,

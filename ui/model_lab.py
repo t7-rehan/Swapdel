@@ -45,8 +45,8 @@ def render() -> None:
 
     render_html(
         """
-        <div class="saas-card" style="padding:0.85rem 1.15rem; margin-bottom:1.1rem;">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+        <div class="saas-card saas-card-sm">
+            <div class="saas-flex-between">
                 <span class="saas-meta" style="margin:0;">
                     <strong>Production Isolation:</strong> Experimental models added or tested in Model Lab never automatically replace Swapdel's production models.
                 </span>
@@ -294,8 +294,8 @@ def render() -> None:
                 )
                 render_html(
                     f"""
-                    <div class="saas-card" style="padding:0.9rem 1.15rem;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                    <div class="saas-card saas-card-sm">
+                        <div class="saas-flex-between">
                             <span><strong>{html.escape(res.model_id)}</strong> &middot; {badge_html(res.device_used, 'blue')}</span>
                             <span class="saas-meta" style="margin:0;">Cold load: <strong>{res.cold_load_ms:.1f} ms</strong> &middot; {html.escape(mem_str)}</span>
                         </div>

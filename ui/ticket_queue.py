@@ -64,16 +64,16 @@ def render() -> None:
     if active_view not in QUEUE_VIEWS:
         active_view = "All Tickets"
 
-    view_cols = st.columns(len(QUEUE_VIEWS))
-    for col, view_name in zip(view_cols, QUEUE_VIEWS):
-        btn_type = "primary" if view_name == active_view else "secondary"
-        if col.button(view_name, key=f"qview_{view_name}", type=btn_type, width="stretch"):
-            st.session_state["queue_view"] = view_name
-            st.rerun()
+    with st.container(key="queue_view_strip"):
+        view_cols = st.columns(len(QUEUE_VIEWS))
+        for col, view_name in zip(view_cols, QUEUE_VIEWS):
+            btn_type = "primary" if view_name == active_view else "secondary"
+            if col.button(view_name, key=f"qview_{view_name}", type=btn_type, width="stretch"):
+                st.session_state["queue_view"] = view_name
+                st.rerun()
 
-    st.write("")
     with st.container(border=True):
-        f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1])
+        f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1], vertical_alignment="bottom")
         search_q = f1.text_input("Search", placeholder="Search message or ticket ID...")
         cat_filter = f2.selectbox("Category", ["All"] + ALL_CATEGORIES)
         dept_filter = f3.selectbox("Department", ["All"] + sorted(set(DEPARTMENT_MAP.values())))
@@ -225,8 +225,8 @@ def render() -> None:
         signals_str = ", ".join(urgency_signals) if urgency_signals else "None triggered"
         evidence_str = ", ".join(f'"{e}"' for e in urgency_evidence) if urgency_evidence else "None (sentiment excluded)"
         trans_html = (
-            f'<div class="saas-meta" style="margin:0.45rem 0 0.75rem 0; padding:0.55rem 0.7rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
-            f'<strong>English Translation (Agent Aid · {html.escape(trans_model)}):</strong> {html.escape(trans_msg)}</div>'
+            f'<div class="saas-meta saas-callout">'
+            f'<strong>English Translation (Agent Aid &middot; {html.escape(trans_model)}):</strong> {html.escape(trans_msg)}</div>'
             if trans_msg
             else ""
         )
@@ -234,9 +234,9 @@ def render() -> None:
         render_html(
             f"""
             <div class="saas-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+                <div class="saas-flex-between">
                     <div class="saas-label">Ticket #{ticket['id']} &middot; Created {html.escape(str(ticket['created_at']))} UTC</div>
-                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
+                    <div class="saas-badge-row">
                         {badge_html(f"{lang_name} ({lang_code})", "gray")}
                         {badge_html(ticket['ticket_status'], status_tone)}
                         {badge_html(f"SLA: {ticket_sla['sla_status']}", sla_tone(ticket_sla['sla_status']))}
@@ -245,19 +245,19 @@ def render() -> None:
                         {badge_html(outcome, _outcome_tone(outcome))}
                     </div>
                 </div>
-                <p style="margin:0.7rem 0 0.65rem 0; line-height:1.58; color:#0F172A;">{safe_message}</p>
+                <p class="saas-copy">{safe_message}</p>
                 {trans_html}
-                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.85rem;">
+                <div class="saas-badge-row" style="margin-bottom:0.8rem;">
                     {badge_html(ticket['assigned_department'], 'blue')}
                     {badge_html(f"{ticket['suggested_priority']} Priority", priority_tone(ticket['suggested_priority']))}
                     {badge_html(f"{ticket['sentiment']} ({ticket['sentiment_model_score']:.3f})", sentiment_tone(ticket['sentiment']))}
                 </div>
                 <div class="saas-meta"><strong>AI Prediction (Immutable):</strong> {html.escape(ticket['predicted_category'])} &middot; score <code>{ticket['category_model_score']:.3f}</code></div>
                 <div class="saas-meta"><strong>AI Suggested Routing:</strong> {html.escape(orig_dept)} &middot; {html.escape(orig_prio)} Priority ({safe_priority_reason})</div>
-                <div class="saas-meta"><strong>Urgency Evidence &amp; Basis:</strong> {html.escape(signals_str)} · Evidence: {html.escape(evidence_str)} · {html.escape(priority_basis)} ({html.escape(priority_conf_note)})</div>
-                <div class="saas-meta"><strong>SLA Target &amp; Deadline:</strong> {ticket_sla['target_hours']:g}h demo target · Deadline <code>{html.escape(ticket_sla['response_deadline'])} UTC</code> · {html.escape(ticket_sla['time_remaining_label'])} · Awaiting Response: {'Yes' if ticket_sla['awaiting_response'] else 'No'}</div>
+                <div class="saas-meta"><strong>Urgency Evidence &amp; Basis:</strong> {html.escape(signals_str)} &middot; Evidence: {html.escape(evidence_str)} &middot; {html.escape(priority_basis)} ({html.escape(priority_conf_note)})</div>
+                <div class="saas-meta"><strong>SLA Target &amp; Deadline:</strong> {ticket_sla['target_hours']:g}h demo target &middot; Deadline <code>{html.escape(ticket_sla['response_deadline'])} UTC</code> &middot; {html.escape(ticket_sla['time_remaining_label'])} &middot; Awaiting Response: {'Yes' if ticket_sla['awaiting_response'] else 'No'}</div>
                 <div class="saas-meta"><strong>Human Review Reason:</strong> {safe_review_reason}</div>
-                <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.75rem 0;" />
+                <hr class="saas-hr" />
                 <div class="saas-meta"><strong>Final Category:</strong> {html.escape(final_cat)} &middot; <strong>Final Dept:</strong> {html.escape(ticket['assigned_department'])} &middot; <strong>Final Priority:</strong> {html.escape(ticket['suggested_priority'])}</div>
                 <div class="saas-meta"><strong>Reviewer Notes:</strong> {safe_notes}</div>
                 <div class="saas-meta"><strong>Reviewed At:</strong> {html.escape(str(reviewed_at_val)) if reviewed_at_val else 'Not reviewed yet'}</div>

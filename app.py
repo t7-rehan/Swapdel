@@ -27,7 +27,7 @@ st.set_page_config(
     page_title="swapdel. — Every customer message. Routed intelligently.",
     page_icon="⚡",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 st.markdown(SWAPDEL_CSS, unsafe_allow_html=True)
@@ -49,4 +49,6 @@ if active_page not in NAV_PAGES:
     active_page = "Overview"
 
 render_navigation(active_page)
-PAGE_RENDERERS[active_page]()
+stage_slug = active_page.lower().replace(" ", "_")
+with st.container(key=f"page_stage_{stage_slug}"):
+    PAGE_RENDERERS[active_page]()

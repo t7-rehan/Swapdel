@@ -43,13 +43,13 @@ def _render_routing_dashboard(service) -> None:
 
     render_html(
         f"""
-        <div class="saas-card" style="padding:0.9rem 1.2rem;margin-bottom:0.9rem;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
+        <div class="saas-card saas-card-sm">
+            <div class="saas-flex-between">
                 <div>
                     <div class="saas-label">Active Execution Hardware</div>
                     <div class="saas-meta">Target device: <strong>{html.escape(str(hw['preferred_device']).upper())}</strong> &middot; CUDA available: {'Yes' if hw['cuda_available'] else 'No'} &middot; {html.escape(ram_txt)}</div>
                 </div>
-                <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                <div class="saas-badge-row">
                     {badge_html(f"Device: {str(hw['preferred_device']).upper()}", "blue")}
                     {badge_html(ram_txt, "gray")}
                 </div>
@@ -106,15 +106,15 @@ def _render_routing_dashboard(service) -> None:
 
         render_html(
             f"""
-            <div class="saas-card" style="padding:0.85rem 1rem;margin:0.4rem 0 0.75rem 0;">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+            <div class="saas-callout">
+                <div class="saas-flex-between">
                     <div>
                         <div class="saas-label">Selected Model ({html.escape(p_strategy)})</div>
-                        <div style="font-weight:600;color:#0F172A;"><code>{html.escape(sel['model_id'])}</code> &middot; {html.escape(sel['display_name'])}</div>
+                        <div class="saas-title"><code>{html.escape(sel['model_id'])}</code> &middot; {html.escape(sel['display_name'])}</div>
                     </div>
                     {badge_html("Loaded" if sel["is_loaded"] else "Lazy-Load Ready", "green" if sel["is_loaded"] else "blue")}
                 </div>
-                <div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(plan['selection_reason'])}</div>
+                <div class="saas-meta"><strong>Selection Reason:</strong> {html.escape(plan['selection_reason'])}</div>
                 <div class="saas-meta"><strong>Alternative Models:</strong> <code>{html.escape(alt_names)}</code></div>
             </div>
             """
