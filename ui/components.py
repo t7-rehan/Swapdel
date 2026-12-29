@@ -112,6 +112,11 @@ def render_routing_strategy_selector(service: TicketService, key_prefix: str) ->
     return chosen
 
 
+def _select_nav_page(page_name: str) -> None:
+    """Update active page via button callback to avoid double-rerun lag."""
+    st.session_state["active_page"] = page_name
+
+
 def render_navigation(active_page: str) -> str:
     """Render the swapdel. wordmark, live model cache pill, and compact pill navigation."""
     service = get_ticket_service()
@@ -143,9 +148,13 @@ def render_navigation(active_page: str) -> str:
         cols = st.columns(len(NAV_PAGES))
         for col, page_name in zip(cols, NAV_PAGES):
             btn_type = "primary" if page_name == active_page else "secondary"
-            if col.button(page_name, key=f"nav_{page_name}", type=btn_type):
-                st.session_state["active_page"] = page_name
-                st.rerun()
+            col.button(
+                page_name,
+                key=f"nav_{page_name}",
+                type=btn_type,
+                on_click=_select_nav_page,
+                args=(page_name,),
+            )
 
     return active_page
 

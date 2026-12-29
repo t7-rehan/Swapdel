@@ -42,8 +42,12 @@ SWAPDEL_CSS = """
     --radius-pill: 9999px;
 
     --shadow-composer: 0 8px 30px -6px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
-    --shadow-focus: 0 0 0 3px rgba(37, 99, 235, 0.12);
-    --transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    --shadow-card-hover: 0 2px 8px -2px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-focus: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --dur-fast: 120ms;
+    --dur-mid: 150ms;
+    --dur-nav: 160ms;
 }
 
 /* Hide default Streamlit chrome */
@@ -164,6 +168,12 @@ code, pre, .mono {
     height: auto !important;
     border: 1px solid transparent !important;
     white-space: nowrap;
+    transform: none !important;
+    transition:
+        background-color var(--dur-nav) var(--ease-out),
+        color var(--dur-nav) var(--ease-out),
+        border-color var(--dur-nav) var(--ease-out),
+        box-shadow var(--dur-fast) var(--ease-out);
 }
 
 .st-key-nav_strip div.stButton > button[kind="secondary"] {
@@ -176,16 +186,31 @@ code, pre, .mono {
     color: var(--text-primary) !important;
 }
 
+.st-key-nav_strip div.stButton > button[kind="secondary"]:active {
+    background: var(--border-hairline) !important;
+    color: var(--text-primary) !important;
+}
+
 .st-key-nav_strip div.stButton > button[kind="primary"] {
     background: var(--ink-cta) !important;
     color: #FFFFFF !important;
     font-weight: 600 !important;
 }
 
+.st-key-nav_strip div.stButton > button[kind="primary"]:hover {
+    background: var(--ink-cta-hover) !important;
+}
+
+.st-key-nav_strip div.stButton > button:focus-visible {
+    outline: none !important;
+    box-shadow: var(--shadow-focus) !important;
+    border-color: var(--accent-border) !important;
+}
+
 /* Hero & Page Headers */
 .swapdel-hero {
     text-align: center;
-    padding: 2rem 1rem 1.75rem 1rem;
+    padding: 1.55rem 1rem 1.35rem 1rem;
 }
 
 .hero-eyebrow {
@@ -257,14 +282,21 @@ code, pre, .mono {
     border-radius: var(--radius-xl);
     padding: 1.15rem 1.35rem 1rem 1.35rem;
     box-shadow: var(--shadow-composer);
-    transition: var(--transition);
+    transition:
+        border-color var(--dur-fast) var(--ease-out),
+        box-shadow var(--dur-fast) var(--ease-out);
     max-width: 820px;
     margin: 0 auto 1.5rem auto;
 }
 
+.st-key-overview_composer:hover,
+.st-key-ticket_composer:hover {
+    border-color: var(--border-strong);
+}
+
 .st-key-overview_composer:focus-within,
 .st-key-ticket_composer:focus-within {
-    border-color: var(--accent-border);
+    border-color: var(--accent);
     box-shadow: var(--shadow-composer), var(--shadow-focus);
 }
 
@@ -333,12 +365,25 @@ code, pre, .mono {
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-lg);
     padding: 1.25rem 1.4rem;
-    transition: var(--transition);
+    transition: border-color var(--dur-mid) var(--ease-out);
     margin-bottom: 0.9rem;
 }
 
 .saas-card:hover {
     border-color: var(--border-strong);
+}
+
+.saas-card.is-interactive,
+a .saas-card {
+    transition:
+        border-color var(--dur-mid) var(--ease-out),
+        box-shadow var(--dur-mid) var(--ease-out);
+}
+
+.saas-card.is-interactive:hover,
+a:hover .saas-card {
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover);
 }
 
 .saas-label {
@@ -417,7 +462,7 @@ code, pre, .mono {
     border: 1px solid var(--border-hairline);
     border-radius: var(--radius-lg);
     padding: 0.9rem 0.85rem;
-    transition: var(--transition);
+    transition: border-color var(--dur-mid) var(--ease-out);
 }
 
 .pipeline-node.is-active {
@@ -478,44 +523,190 @@ code, pre, .mono {
 .pill-critical { background: #7F1D1D; color: #FFFFFF; border: 1px solid #991B1B; }
 .pill-gray { background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border-hairline); }
 
-/* Standard Inputs & Controls */
-div[data-testid="stTextInput"] input,
-div[data-testid="stSelectbox"] > div > div {
+/* Standard Inputs & Controls (fixed 1px border to prevent layout shifts) */
+div[data-testid="stTextInput"] div[data-baseweb="base-input"],
+div[data-testid="stTextArea"]:not(.st-key-overview_composer div[data-testid="stTextArea"]):not(.st-key-ticket_composer div[data-testid="stTextArea"]) div[data-baseweb="textarea"],
+div[data-testid="stNumberInput"] div[data-testid="stNumberInputContainer"],
+div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+div[data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
     background-color: var(--bg-surface) !important;
     border-color: var(--border-hairline) !important;
     border-radius: var(--radius-md) !important;
     color: var(--text-primary) !important;
+    transition:
+        border-color var(--dur-fast) var(--ease-out),
+        box-shadow var(--dur-fast) var(--ease-out) !important;
+}
+
+div[data-testid="stTextInput"] div[data-baseweb="base-input"]:hover,
+div[data-testid="stTextArea"]:not(.st-key-overview_composer div[data-testid="stTextArea"]):not(.st-key-ticket_composer div[data-testid="stTextArea"]) div[data-baseweb="textarea"]:hover,
+div[data-testid="stNumberInput"] div[data-testid="stNumberInputContainer"]:hover,
+div[data-testid="stSelectbox"] div[data-baseweb="select"] > div:hover,
+div[data-testid="stMultiSelect"] div[data-baseweb="select"] > div:hover {
+    border-color: var(--border-strong) !important;
+}
+
+div[data-testid="stTextInput"] div[data-baseweb="base-input"]:focus-within,
+div[data-testid="stTextArea"]:not(.st-key-overview_composer div[data-testid="stTextArea"]):not(.st-key-ticket_composer div[data-testid="stTextArea"]) div[data-baseweb="textarea"]:focus-within,
+div[data-testid="stNumberInput"] div[data-testid="stNumberInputContainer"]:focus-within,
+div[data-testid="stSelectbox"] div[data-baseweb="select"] > div:focus-within,
+div[data-testid="stMultiSelect"] div[data-baseweb="select"] > div:focus-within {
+    border-color: var(--accent) !important;
+    box-shadow: var(--shadow-focus) !important;
+    outline: none !important;
 }
 
 /* Global Buttons */
-div.stButton > button {
+div.stButton > button,
+div[data-testid="stDownloadButton"] > button,
+div[data-testid="stFormSubmitButton"] > button {
     border-radius: var(--radius-md);
     font-weight: 500;
     font-size: 0.86rem;
     border: 1px solid var(--border-hairline);
-    transition: var(--transition);
+    transition:
+        background-color var(--dur-mid) var(--ease-out),
+        border-color var(--dur-mid) var(--ease-out),
+        color var(--dur-mid) var(--ease-out),
+        box-shadow var(--dur-fast) var(--ease-out),
+        transform 90ms var(--ease-out);
 }
 
-div.stButton > button[kind="primary"] {
+div.stButton > button:focus-visible,
+div[data-testid="stDownloadButton"] > button:focus-visible,
+div[data-testid="stFormSubmitButton"] > button:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: var(--shadow-focus);
+}
+
+div.stButton > button:active:not(:disabled),
+div[data-testid="stDownloadButton"] > button:active:not(:disabled),
+div[data-testid="stFormSubmitButton"] > button:active:not(:disabled) {
+    transform: translateY(1px);
+}
+
+div.stButton > button[kind="primary"],
+div[data-testid="stDownloadButton"] > button[kind="primary"],
+div[data-testid="stFormSubmitButton"] > button[kind="primary"] {
     background-color: var(--ink-cta);
     color: #FFFFFF;
     border-color: var(--ink-cta);
     font-weight: 600;
 }
 
-div.stButton > button[kind="primary"]:hover {
+div.stButton > button[kind="primary"]:hover:not(:disabled),
+div[data-testid="stDownloadButton"] > button[kind="primary"]:hover:not(:disabled),
+div[data-testid="stFormSubmitButton"] > button[kind="primary"]:hover:not(:disabled) {
     background-color: var(--ink-cta-hover);
     border-color: var(--ink-cta-hover);
 }
 
-div.stButton > button[kind="secondary"] {
+div.stButton > button[kind="primary"]:active:not(:disabled),
+div[data-testid="stDownloadButton"] > button[kind="primary"]:active:not(:disabled),
+div[data-testid="stFormSubmitButton"] > button[kind="primary"]:active:not(:disabled) {
+    background-color: #020617;
+    border-color: #020617;
+}
+
+div.stButton > button[kind="secondary"],
+div[data-testid="stDownloadButton"] > button[kind="secondary"],
+div[data-testid="stFormSubmitButton"] > button[kind="secondary"] {
     background-color: var(--bg-surface);
     color: var(--text-primary);
 }
 
-div.stButton > button[kind="secondary"]:hover {
+div.stButton > button[kind="secondary"]:hover:not(:disabled),
+div[data-testid="stDownloadButton"] > button[kind="secondary"]:hover:not(:disabled),
+div[data-testid="stFormSubmitButton"] > button[kind="secondary"]:hover:not(:disabled) {
     background-color: var(--bg-hover);
     border-color: var(--border-strong);
+}
+
+div.stButton > button[kind="secondary"]:active:not(:disabled),
+div[data-testid="stDownloadButton"] > button[kind="secondary"]:active:not(:disabled),
+div[data-testid="stFormSubmitButton"] > button[kind="secondary"]:active:not(:disabled) {
+    background-color: var(--bg-subtle);
+}
+
+/* Expandable Sections (native CSS only, zero JS or rerenders) */
+div[data-testid="stExpander"] details {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-md);
+    transition:
+        border-color var(--dur-mid) var(--ease-out),
+        box-shadow var(--dur-mid) var(--ease-out);
+}
+
+div[data-testid="stExpander"] details:hover {
+    border-color: var(--border-strong);
+    box-shadow: var(--shadow-card-hover);
+}
+
+div[data-testid="stExpander"] summary {
+    border-radius: var(--radius-md);
+    transition:
+        background-color var(--dur-mid) var(--ease-out),
+        box-shadow var(--dur-fast) var(--ease-out);
+}
+
+div[data-testid="stExpander"] summary:hover {
+    background-color: var(--bg-hover);
+}
+
+div[data-testid="stExpander"] summary:focus-visible {
+    outline: none;
+    box-shadow: var(--shadow-focus);
+}
+
+div[data-testid="stExpander"] summary svg {
+    transition: transform var(--dur-nav) var(--ease-out);
+}
+
+@supports selector(::details-content) and (interpolate-size: allow-keywords) {
+    div[data-testid="stExpander"] details {
+        interpolate-size: allow-keywords;
+    }
+    div[data-testid="stExpander"] details::details-content {
+        block-size: 0;
+        opacity: 0;
+        overflow: clip;
+        transition:
+            block-size var(--dur-nav) var(--ease-out),
+            opacity var(--dur-mid) var(--ease-out),
+            content-visibility var(--dur-nav) allow-discrete;
+    }
+    div[data-testid="stExpander"] details[open]::details-content {
+        block-size: auto;
+        opacity: 1;
+        overflow: visible;
+    }
+}
+
+/* Status Messages & Alerts (non-replaying @starting-style fade) */
+div[data-testid="stAlertContainer"] {
+    border-radius: var(--radius-md);
+    border-width: 1px;
+    border-style: solid;
+    transition:
+        opacity var(--dur-mid) var(--ease-out),
+        border-color var(--dur-mid) var(--ease-out),
+        background-color var(--dur-mid) var(--ease-out);
+}
+
+div[data-testid="stAlertContainer"][role="status"] {
+    border-color: var(--border-hairline);
+}
+
+div[data-testid="stAlertContainer"][role="alert"] {
+    border-color: rgba(180, 83, 9, 0.25);
+}
+
+@starting-style {
+    div[data-testid="stAlertContainer"] {
+        opacity: 0;
+    }
 }
 
 /* Empty States */
@@ -547,6 +738,223 @@ div.stButton > button[kind="secondary"]:hover {
     letter-spacing: 0.06em;
     color: var(--text-muted);
     margin: 1.5rem 0 0.7rem 0;
+}
+
+/* Overview Dashboard Refinements (scoped strictly to Overview) */
+.ov-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+    margin: 1.6rem 0 0.7rem 0;
+}
+
+.ov-section-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.ov-section-note {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.ov-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+}
+
+.ov-kpi-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-top: 2px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    padding: 0.95rem 1.1rem;
+    transition: border-color var(--dur-mid) var(--ease-out);
+}
+
+.ov-kpi-card:hover {
+    border-color: var(--border-strong);
+}
+
+.ov-kpi-card.is-accent { border-top-color: var(--accent); }
+.ov-kpi-card.is-warn { border-top-color: var(--warn-fg); }
+.ov-kpi-card.is-danger { border-top-color: var(--danger-fg); }
+.ov-kpi-card.is-ok { border-top-color: var(--success-fg); }
+
+.ov-kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin-bottom: 0.45rem;
+}
+
+.ov-kpi-label {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+}
+
+.ov-kpi-value {
+    font-size: 1.7rem;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 0.35rem;
+}
+
+.ov-kpi-meta {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    line-height: 1.4;
+}
+
+.ov-substrip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    margin-bottom: 0.85rem;
+}
+
+.ov-subcell {
+    padding: 0.8rem 1.1rem;
+    border-right: 1px solid var(--border-hairline);
+}
+
+.ov-subcell:last-child {
+    border-right: none;
+}
+
+.ov-subvalue {
+    font-size: 1.12rem;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+.ov-panel-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 0.65rem;
+}
+
+.ov-panel-title {
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.3;
+}
+
+.ov-panel-sub {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    margin-top: 0.15rem;
+    line-height: 1.4;
+}
+
+.ov-panel-empty {
+    background: var(--bg-hover);
+    border: 1px dashed var(--border-hairline);
+    border-radius: var(--radius-md);
+    padding: 1.6rem 1rem;
+    text-align: center;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+}
+
+.ov-footnote {
+    font-size: 0.77rem;
+    color: var(--text-muted);
+    margin-top: 0.55rem;
+    line-height: 1.45;
+}
+
+.st-key-ov_charts_row [data-testid="stVerticalBlockBorderWrapper"],
+.st-key-ov_details_row [data-testid="stVerticalBlockBorderWrapper"],
+.st-key-ov_dept_table [data-testid="stVerticalBlockBorderWrapper"] {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    border-radius: var(--radius-lg);
+}
+
+@media (max-width: 900px) {
+    .ov-kpi-grid,
+    .ov-substrip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .ov-subcell {
+        border-bottom: 1px solid var(--border-hairline);
+    }
+    .ov-subcell:nth-child(2n) {
+        border-right: none;
+    }
+    .ov-subcell:nth-last-child(-n+2) {
+        border-bottom: none;
+    }
+}
+
+@media (max-width: 520px) {
+    .ov-kpi-grid,
+    .ov-substrip {
+        grid-template-columns: 1fr;
+    }
+    .ov-subcell {
+        border-right: none;
+    }
+    .ov-subcell:nth-last-child(-n+2) {
+        border-bottom: 1px solid var(--border-hairline);
+    }
+    .ov-subcell:last-child {
+        border-bottom: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .st-key-nav_strip div.stButton > button,
+    div.stButton > button,
+    div[data-testid="stDownloadButton"] > button,
+    div[data-testid="stFormSubmitButton"] > button,
+    .saas-card,
+    .ov-kpi-card,
+    .pipeline-node,
+    .st-key-overview_composer,
+    .st-key-ticket_composer,
+    div[data-testid="stExpander"] details,
+    div[data-testid="stExpander"] details::details-content,
+    div[data-testid="stExpander"] summary,
+    div[data-testid="stExpander"] svg,
+    div[data-testid="stAlertContainer"],
+    div[data-testid="stTextInput"] div[data-baseweb="base-input"],
+    div[data-testid="stTextArea"] div[data-baseweb="textarea"],
+    div[data-testid="stNumberInput"] div[data-testid="stNumberInputContainer"],
+    div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+    div[data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
+        transition: none !important;
+        animation: none !important;
+    }
+    div.stButton > button:active:not(:disabled),
+    div[data-testid="stDownloadButton"] > button:active:not(:disabled),
+    div[data-testid="stFormSubmitButton"] > button:active:not(:disabled) {
+        transform: none !important;
+    }
 }
 </style>
 """
