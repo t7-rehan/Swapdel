@@ -1,10 +1,21 @@
 """Knowledge Base management page: upload TXT/Markdown/CSV FAQs, inspect, delete, and re-index."""
 
+import html
+
 import pandas as pd
 import streamlit as st
 
 from config.settings import ALL_CATEGORIES, EMBEDDING_MODEL_ID, EMBEDDING_MODEL_VERSION
-from ui.components import get_ticket_service, render_html, render_metric_strip, render_page_header
+from ui.components import (
+    badge_html,
+    get_ticket_service,
+    render_empty_state,
+    render_html,
+    render_kpi_grid,
+    render_page_header,
+    render_panel_header,
+    render_section_header,
+)
 
 
 def render() -> None:
@@ -25,8 +36,11 @@ def render() -> None:
 
     if sec["auth_configured"]:
         with st.container(border=True):
-            st.markdown("**Knowledge Base Admin Authentication**")
-            c_key, c_btn = st.columns([3, 1])
+            render_panel_header(
+                "Knowledge Base Admin Authentication",
+                "Required before uploading, deleting, or re-indexing KB documents",
+            )
+            c_key, c_btn = st.columns([3, 1], vertical_alignment="bottom")
             entered = c_key.text_input(
                 "KB Admin Key (`SWAPDEL_KB_ADMIN_KEY`)",
                 value=kb_token,
@@ -71,27 +85,45 @@ def render() -> None:
         or d.get("model_version") != EMBEDDING_MODEL_VERSION
     )
 
-    render_metric_strip(
+    render_section_header("Knowledge Base Status", f"Model: {EMBEDDING_MODEL_ID}")
+    render_kpi_grid(
         [
-            {"label": "Indexed Documents", "value": str(len(docs)), "meta": "Stored in SQLite"},
-            {"label": "Searchable Excerpts", "value": str(total_chunks), "meta": "Embedded KB chunks"},
             {
-                "label": "Embedding Model",
-                "value": EMBEDDING_MODEL_ID.split("/")[-1],
-                "meta": f"Version {EMBEDDING_MODEL_VERSION}",
+                "label": "Indexed Documents",
+                "value": str(len(docs)),
+                "meta": "Stored in SQLite",
+                "tone_cls": "is-accent",
+            },
+            {
+                "label": "Searchable Excerpts",
+                "value": str(total_chunks),
+                "meta": "Embedded KB chunks",
+                "tone_cls": "is-ok" if total_chunks > 0 else "",
+            },
+            {
+                "label": "Index Version",
+                "value": f"v{EMBEDDING_MODEL_VERSION}",
+                "meta": EMBEDDING_MODEL_ID.split("/")[-1],
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Needs Re-Index",
                 "value": str(stale_docs),
                 "meta": "Model/version mismatch",
+                "tone_cls": "is-warn" if stale_docs > 0 else "is-ok",
+                "badge_html": badge_html("Action needed", "amber") if stale_docs > 0 else badge_html("Synced", "green"),
             },
         ]
     )
 
-    col_up, col_ops = st.columns([1.4, 1])
+    render_section_header("Document Ingestion & Maintenance", "Upload FAQs/docs or rebuild embeddings")
+    col_up, col_ops = st.columns([1.4, 1], gap="medium")
     with col_up:
         with st.container(border=True):
-            st.markdown("**Upload Knowledge Base Document**")
+            render_panel_header(
+                "Upload Knowledge Base Document",
+                "Supports TXT, Markdown, and CSV FAQ files",
+            )
             uploaded = st.file_uploader(
                 "Choose TXT, Markdown, or CSV FAQ file",
                 type=["txt", "md", "markdown", "csv"],
@@ -131,9 +163,9 @@ def render() -> None:
 
     with col_ops:
         with st.container(border=True):
-            st.markdown("**Index Maintenance & Quick Seed**")
-            st.caption(
-                f"Active index uses `{EMBEDDING_MODEL_ID}` ({EMBEDDING_MODEL_VERSION}). Re-indexing regenerates all chunk vectors."
+            render_panel_header(
+                "Index Maintenance & Quick Seed",
+                f"Active vector model: {EMBEDDING_MODEL_ID.split('/')[-1]} ({EMBEDDING_MODEL_VERSION})",
             )
             if st.button(
                 "Re-index All Documents",
@@ -172,19 +204,51 @@ def render() -> None:
                 except Exception as exc:
                     st.error(f"Failed to load sample KB: {exc}")
 
-    st.markdown('<div class="section-kicker">Indexed Knowledge Base Documents</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Indexed Knowledge Base Documents",
+        f"{len(docs)} document(s) total",
+    )
     if not docs:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>No documents indexed yet</h4>
-                <p>Upload a <code>.txt</code>, <code>.md</code>, or <code>.csv</code> FAQ file above (or load the sample support KB) to enable solution suggestions.</p>
-            </div>
-            """
+        render_empty_state(
+            "No documents indexed yet",
+            "Upload a .txt, .md, or .csv FAQ file above (or load the sample support KB) to enable solution suggestions.",
         )
         return
 
-    df = pd.DataFrame(docs)
+    kf1, kf2 = st.columns([2, 1], vertical_alignment="bottom")
+    kb_search = kf1.text_input(
+        "Search Knowledge Base",
+        placeholder="Filter by title or source filename...",
+        key="kb_doc_search",
+    )
+    kb_cat_filter = kf2.selectbox(
+        "Category",
+        ["All"] + ALL_CATEGORIES,
+        key="kb_doc_cat_filter",
+    )
+    filtered_docs = docs
+    if kb_search and kb_search.strip():
+        needle = kb_search.strip().lower()
+        filtered_docs = [
+            d
+            for d in filtered_docs
+            if needle in str(d.get("title", "")).lower()
+            or needle in str(d.get("source_filename", "")).lower()
+        ]
+    if kb_cat_filter != "All":
+        filtered_docs = [
+            d for d in filtered_docs if d.get("category") == kb_cat_filter
+        ]
+
+    if not filtered_docs:
+        render_empty_state(
+            "No matching documents",
+            "Adjust the Knowledge Base search query or category filter above.",
+            compact=True,
+        )
+        return
+
+    df = pd.DataFrame(filtered_docs)
     table_df = df[
         ["id", "title", "category", "source_filename", "file_type", "chunk_count", "model_version", "updated_at"]
     ].rename(
@@ -199,11 +263,21 @@ def render() -> None:
             "updated_at": "Updated",
         }
     )
-    st.dataframe(table_df, width="stretch", hide_index=True)
+    st.dataframe(
+        table_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "ID": st.column_config.NumberColumn(width="small"),
+            "Title": st.column_config.TextColumn(width="large"),
+            "Excerpts": st.column_config.NumberColumn(width="small"),
+        },
+    )
 
-    doc_ids = [int(d["id"]) for d in docs]
-    doc_titles = {int(d["id"]): f"#{d['id']} — {d['title']} ({d['source_filename']})" for d in docs}
-    selected_doc_id = st.selectbox(
+    doc_ids = [int(d["id"]) for d in filtered_docs]
+    doc_titles = {int(d["id"]): f"#{d['id']} — {d['title']} ({d['source_filename']})" for d in filtered_docs}
+    sel_c1, sel_c2 = st.columns([3.2, 1], vertical_alignment="bottom")
+    selected_doc_id = sel_c1.selectbox(
         "Inspect or Delete Document",
         doc_ids,
         format_func=lambda did: doc_titles[did],
@@ -211,23 +285,39 @@ def render() -> None:
     )
 
     doc = service.get_kb_document(selected_doc_id)
+    if sel_c2.button(
+        "Delete Document",
+        type="secondary",
+        disabled=(not can_edit or doc is None),
+        width="stretch",
+        key=f"kb_del_{selected_doc_id}",
+    ):
+        service.delete_kb_document(
+            selected_doc_id, is_authorized=can_edit, auth_token=active_token
+        )
+        st.session_state["kb_flash"] = (
+            f"Deleted KB Document #{selected_doc_id} ('{doc['title']}')."
+        )
+        st.rerun()
+
     if doc:
-        c_view, c_del = st.columns([3.5, 1])
-        with c_view:
-            with st.expander("View Document Content"):
-                st.text(doc["raw_content"])
-        with c_del:
-            if st.button(
-                "Delete Document",
-                type="secondary",
-                disabled=not can_edit,
-                width="stretch",
-                key=f"kb_del_{selected_doc_id}",
-            ):
-                service.delete_kb_document(
-                    selected_doc_id, is_authorized=can_edit, auth_token=active_token
-                )
-                st.session_state["kb_flash"] = (
-                    f"Deleted KB Document #{selected_doc_id} ('{doc['title']}')."
-                )
-                st.rerun()
+        render_html(
+            f"""
+            <div class="saas-card saas-card--compact">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                    <div>
+                        <span class="saas-label">Document #{int(doc['id'])}</span>
+                        <div class="saas-value">{html.escape(doc['title'])}</div>
+                        <div class="saas-meta">Source: <code>{html.escape(doc['source_filename'])}</code></div>
+                    </div>
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        {badge_html(doc['category'], 'blue')}
+                        {badge_html(str(doc.get('file_type') or 'txt').upper(), 'gray')}
+                        {badge_html(f"{int(doc.get('chunk_count') or 0)} excerpts", 'gray')}
+                    </div>
+                </div>
+            </div>
+            """
+        )
+        with st.expander("View Document Content"):
+            st.text(doc["raw_content"])

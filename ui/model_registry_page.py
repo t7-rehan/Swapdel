@@ -5,8 +5,21 @@ import html
 import pandas as pd
 import streamlit as st
 
-from ui.components import badge_html, get_ticket_service, render_html, render_page_header
+from ui.components import (
+    badge_html,
+    get_ticket_service,
+    render_empty_state,
+    render_html,
+    render_kpi_grid,
+    render_page_header,
+    render_panel_header,
+    render_section_header,
+)
 from ui.model_explorer import render_explorer_section
+
+
+def _set_registry_subview(subview: str) -> None:
+    st.session_state["registry_subview"] = subview
 
 
 def render() -> None:
@@ -24,31 +37,68 @@ def render() -> None:
 
     subview = st.session_state.get("registry_subview", "Installed Registry & Versions")
     sv1, sv2, _ = st.columns([1.4, 1.4, 2.2])
-    if sv1.button(
+    sv1.button(
         "Installed Registry & Versions",
         key="reg_subview_installed",
         type="primary" if subview == "Installed Registry & Versions" else "secondary",
+        on_click=_set_registry_subview,
+        args=("Installed Registry & Versions",),
         width="stretch",
-    ):
-        st.session_state["registry_subview"] = "Installed Registry & Versions"
-        st.rerun()
-    if sv2.button(
+    )
+    sv2.button(
         "Hugging Face Model Explorer",
         key="reg_subview_explorer",
         type="primary" if subview == "Hugging Face Model Explorer" else "secondary",
+        on_click=_set_registry_subview,
+        args=("Hugging Face Model Explorer",),
         width="stretch",
-    ):
-        st.session_state["registry_subview"] = "Hugging Face Model Explorer"
-        st.rerun()
+    )
 
     if subview == "Hugging Face Model Explorer":
         render_explorer_section(service)
         return
 
     models = service.get_registered_models(include_experimental=False)
+    versions = service.list_model_versions()
+    loaded_count = sum(1 for m in models if m["status"] == "Loaded")
+    pending_candidates = [v for v in versions if v["status"] == "CANDIDATE"]
+
+    render_section_header(
+        "Production Model Slots",
+        f"{len(models)} registered models · {loaded_count} cached in memory",
+    )
+    render_kpi_grid(
+        [
+            {
+                "label": "Registered Models",
+                "value": str(len(models)),
+                "meta": "Active & fallback pipelines",
+                "tone_cls": "is-accent",
+            },
+            {
+                "label": "Loaded in RAM",
+                "value": str(loaded_count),
+                "meta": "Lazy-loaded & cached",
+                "tone_cls": "is-ok" if loaded_count > 0 else "",
+            },
+            {
+                "label": "Tracked Versions",
+                "value": str(len(versions)),
+                "meta": "Immutable SHA & config hashes",
+                "tone_cls": "is-accent",
+            },
+            {
+                "label": "Pending Gate",
+                "value": str(len(pending_candidates)),
+                "meta": "Manual promotion approval",
+                "tone_cls": "is-warn" if pending_candidates else "is-ok",
+            },
+        ]
+    )
+
     for row_start in range(0, len(models), 2):
         row_models = models[row_start : row_start + 2]
-        cols = st.columns(2)
+        cols = st.columns(2, gap="medium")
         for offset, (col, model) in enumerate(zip(cols, row_models)):
             idx = row_start + offset + 1
             is_loaded = model["status"] == "Loaded"
@@ -75,12 +125,12 @@ def render() -> None:
                             Ref: <code>{html.escape(str(model.get('requested_revision') or 'main'))}</code> &middot;
                             SHA: <code>{html.escape(str(model.get('resolved_revision') or 'unpinned')[:12])}</code>
                         </div>
-                        <p style="color:#475569; font-size:0.88rem; line-height:1.55; margin:0.7rem 0 0.85rem 0; min-height:66px;">
+                        <p style="color:var(--text-secondary); font-size:0.86rem; line-height:1.52; margin:0.65rem 0 0.75rem 0;">
                             {html.escape(model['description'])}
                         </p>
-                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding-top:0.65rem; border-top:1px solid #F1F5F9; margin-bottom:0.8rem;">
+                        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem; padding-top:0.65rem; border-top:1px solid var(--border-hairline); margin-bottom:0.8rem;">
                             <span class="saas-meta" style="margin:0;">Init time: <strong>{html.escape(load_str)}</strong></span>
-                            <a href="{html.escape(model['hf_url'])}" target="_blank" style="font-size:0.82rem; font-weight:600; color:#2563EB; text-decoration:none;">Hugging Face &nearr;</a>
+                            <a href="{html.escape(model['hf_url'])}" target="_blank" style="font-size:0.82rem; font-weight:600; color:var(--accent); text-decoration:none;">Hugging Face &nearr;</a>
                         </div>
                         """
                     )
@@ -111,7 +161,7 @@ def render() -> None:
                         st.session_state["registry_flash"] = f"{model['display_name']} unloaded."
                         st.rerun()
 
-    st.markdown('<div class="section-kicker">Registry Controls</div>', unsafe_allow_html=True)
+    render_section_header("Registry Controls", "Pre-warm pipelines or evict cached instances")
     c1, c2, _ = st.columns([1.3, 1.3, 3.4])
     if c1.button("Warm Up All Models", type="primary", width="stretch"):
         try:
@@ -128,8 +178,16 @@ def render() -> None:
         st.session_state["registry_flash"] = "All cached models unloaded."
         st.rerun()
 
-    st.markdown('<div class="section-kicker">Model Version Registry &amp; Historical Audit</div>', unsafe_allow_html=True)
-    versions = service.list_model_versions()
+    render_section_header(
+        "Model Version Registry & Historical Audit",
+        "Immutable revisions, configuration hashes, and promotion history",
+    )
+    if not versions:
+        render_empty_state(
+            "No model versions logged yet",
+            "Initialize or promote a model candidate to inspect immutable revision history.",
+        )
+        return
     if versions:
         v_df = pd.DataFrame(versions)[
             [
@@ -169,7 +227,10 @@ def render() -> None:
         candidates = [v for v in versions if v["status"] == "CANDIDATE"]
         if candidates:
             with st.container(border=True):
-                st.markdown("**Pending Candidate Promotion Gate (Manual Approval Required)**")
+                render_panel_header(
+                    "Pending Candidate Promotion Gate",
+                    "Manual human approval is required before replacing active production models",
+                )
                 cand_opts = {int(c["id"]): c for c in candidates}
                 sel_id = st.selectbox(
                     "Select Candidate Version",
@@ -193,7 +254,7 @@ def render() -> None:
                         f"(Macro F1 delta: {rep['macro_f1_delta']:+.4f}, Accuracy delta: {rep['accuracy_delta']:+.4f})."
                     )
 
-                p_c1, p_c2 = st.columns(2)
+                p_c1, p_c2 = st.columns(2, vertical_alignment="bottom")
                 approver_name = p_c1.text_input("Approver Name", key="reg_approver")
                 approval_note = p_c2.text_input("Approval / Rejection Note", key="reg_note")
                 ack_reg = (

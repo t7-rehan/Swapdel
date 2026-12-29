@@ -16,7 +16,13 @@ from core.hub_explorer import (
     EXPLORER_TASK_FILTERS,
 )
 from core.model_manager import SUPPORTED_TASKS
-from ui.components import badge_html, render_html
+from ui.components import (
+    badge_html,
+    render_empty_state,
+    render_html,
+    render_panel_header,
+    render_section_header,
+)
 
 _MIN_DOWNLOAD_OPTIONS = {
     "Any downloads": 0,
@@ -81,7 +87,7 @@ def render_explorer_section(service) -> None:
     """Render the safe Hugging Face Hub discovery, filter, card, and action UI."""
     render_html(
         """
-        <div class="saas-card" style="padding:0.85rem 1.15rem;margin-bottom:0.9rem;">
+        <div class="saas-card saas-card--compact">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <span class="saas-meta" style="margin:0;">
                     <strong>Safe Discovery Policy:</strong> Metadata searches never download model weights. Supported architectures only · <code>trust_remote_code=False</code> enforced · Explicit confirmation required before downloads.
@@ -96,8 +102,11 @@ def render_explorer_section(service) -> None:
         st.success(flash)
 
     with st.container(border=True):
-        st.markdown("**Discover Public Hugging Face Models**")
-        r1c1, r1c2, r1c3, r1c4 = st.columns([1.8, 1.2, 1.1, 1.0])
+        render_panel_header(
+            "Discover Public Hugging Face Models",
+            "Filter by task, parameter budget, language, license, downloads, and framework",
+        )
+        r1c1, r1c2, r1c3, r1c4 = st.columns([1.8, 1.2, 1.1, 1.0], vertical_alignment="bottom")
         search_q = r1c1.text_input(
             "Search Query",
             placeholder="e.g. deberta, sentiment, minilm, hindi...",
@@ -107,7 +116,9 @@ def render_explorer_section(service) -> None:
         size_f = r1c3.selectbox("Model Size", list(EXPLORER_SIZE_FILTERS), key="exp_size_f")
         lang_f = r1c4.selectbox("Language", list(EXPLORER_LANGUAGE_FILTERS), key="exp_lang_f")
 
-        r2c1, r2c2, r2c3, r2c4, r2c5 = st.columns([1.0, 1.1, 1.0, 0.9, 1.1])
+        r2c1, r2c2, r2c3, r2c4, r2c5 = st.columns(
+            [1.0, 1.1, 1.0, 0.9, 1.2], vertical_alignment="bottom"
+        )
         lic_f = r2c1.selectbox("License", list(EXPLORER_LICENSE_FILTERS), key="exp_lic_f")
         dl_label = r2c2.selectbox(
             "Downloads", list(_MIN_DOWNLOAD_OPTIONS.keys()), key="exp_dl_f"
@@ -115,7 +126,6 @@ def render_explorer_section(service) -> None:
         fw_f = r2c3.selectbox("Framework", list(EXPLORER_FRAMEWORK_FILTERS), key="exp_fw_f")
         sort_f = r2c4.selectbox("Sort By", ["downloads", "likes", "lastModified"], key="exp_sort_f")
         with r2c5:
-            st.write("")
             c_btn1, c_btn2 = st.columns(2)
             refresh_clicked = c_btn1.button(
                 "Search →", type="primary", key="exp_search_btn", width="stretch"
@@ -151,18 +161,14 @@ def render_explorer_section(service) -> None:
     )
 
     if not models:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>No matching Hugging Face models displayed</h4>
-                <p>Adjust search filters above or inspect a specific public Hugging Face model ID directly below.</p>
-            </div>
-            """
+        render_empty_state(
+            "No matching Hugging Face models displayed",
+            "Adjust search filters above or inspect a specific public Hugging Face model ID directly below.",
         )
     else:
         for row_start in range(0, len(models), 2):
             pair = models[row_start : row_start + 2]
-            cols = st.columns(2)
+            cols = st.columns(2, gap="medium")
             for col, item in zip(cols, pair):
                 sz_txt = (
                     f"{item['size_mb']:.1f} MB ({item['resource_tier']})"
@@ -184,7 +190,7 @@ def render_explorer_section(service) -> None:
                                 <span class="saas-label">{html.escape(item['author'])} &middot; {html.escape(item['hub_task'])}</span>
                                 {badge_html(item['safety_status'], safe_tone)}
                             </div>
-                            <div style="font-weight:600;font-size:1rem;color:#0F172A;margin-top:0.25rem;">{html.escape(item['model_name'])}</div>
+                            <div class="saas-value" style="margin-top:0.25rem;">{html.escape(item['model_name'])}</div>
                             <div class="saas-meta"><code>{html.escape(item['model_id'])}</code></div>
                             <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin:0.45rem 0;">
                                 {badge_html(f"Downloads: {_fmt_count(item['downloads'])}", "blue")}
@@ -193,9 +199,9 @@ def render_explorer_section(service) -> None:
                             </div>
                             <div class="saas-meta"><strong>Size / Resource:</strong> {html.escape(sz_txt)}</div>
                             <div class="saas-meta"><strong>Languages:</strong> {html.escape(langs_txt)} &middot; <strong>Frameworks:</strong> {html.escape(fws_txt)}</div>
-                            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.45rem;padding-top:0.45rem;border-top:1px solid #F1F5F9;">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.5rem;padding-top:0.45rem;border-top:1px solid var(--border-hairline);">
                                 <span class="saas-meta" style="margin:0;">Updated: {html.escape(item['last_modified'])}</span>
-                                <a href="{html.escape(item['hf_url'])}" target="_blank" style="font-size:0.82rem;font-weight:600;color:#2563EB;text-decoration:none;">Hugging Face &nearr;</a>
+                                <a href="{html.escape(item['hf_url'])}" target="_blank" style="font-size:0.82rem;font-weight:600;color:var(--accent);text-decoration:none;">Hugging Face &nearr;</a>
                             </div>
                             """
                         )
@@ -208,25 +214,26 @@ def render_explorer_section(service) -> None:
                         )
 
     # --- Direct Repo ID Inspection & Action Workbench ---
-    st.markdown('<div class="section-kicker">Model Details &amp; Controlled Actions</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Model Details & Controlled Actions",
+        "Inspect architecture, safety policy, and run confirmation-gated inference",
+    )
     if "exp_manual_repo_id" not in st.session_state:
         st.session_state["exp_manual_repo_id"] = st.session_state.get(
             "explorer_selected_model_id", ""
         )
-    manual_c1, manual_c2 = st.columns([3.0, 1.1])
+    manual_c1, manual_c2 = st.columns([3.0, 1.1], vertical_alignment="bottom")
     target_id = manual_c1.text_input(
         "Inspect Model ID",
         placeholder="Click 'View Details & Actions' on any card above or enter owner/model-name...",
         key="exp_manual_repo_id",
     )
-    with manual_c2:
-        st.write("")
-        inspect_btn = st.button(
-            "Fetch Full Hub Metadata",
-            key="exp_fetch_detail_btn",
-            type="secondary",
-            width="stretch",
-        )
+    inspect_btn = manual_c2.button(
+        "Fetch Full Hub Metadata",
+        key="exp_fetch_detail_btn",
+        type="secondary",
+        width="stretch",
+    )
 
     active_id = target_id.strip()
     if inspect_btn and active_id:
@@ -298,7 +305,7 @@ def render_explorer_section(service) -> None:
 
     render_html(
         f"""
-        <div class="saas-card" style="padding:1rem 1.25rem;">
+        <div class="saas-card">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                     <div class="saas-label">Selected Hub Model &middot; {html.escape(detail['author'])}</div>
@@ -307,7 +314,7 @@ def render_explorer_section(service) -> None:
                 <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
                     {badge_html(detail['safety_status'], 'red' if detail['safety_status'] == 'Blocked' else ('green' if detail['safety_status'].startswith('Safe') else 'amber'))}
                     {badge_html('Local Weights Cached' if detail.get('already_cached_locally') else 'Not Downloaded Yet', 'green' if detail.get('already_cached_locally') else 'blue')}
-                    <a href="{html.escape(detail['hf_url'])}" target="_blank" style="font-size:0.84rem;font-weight:600;color:#2563EB;text-decoration:none;margin-left:0.3rem;">Open on Hugging Face &nearr;</a>
+                    <a href="{html.escape(detail['hf_url'])}" target="_blank" style="font-size:0.84rem;font-weight:600;color:var(--accent);text-decoration:none;margin-left:0.3rem;">Open on Hugging Face &nearr;</a>
                 </div>
             </div>
             <div class="saas-meta" style="margin-top:0.5rem;">
@@ -338,7 +345,7 @@ def render_explorer_section(service) -> None:
         else "sentiment-analysis"
     )
     t_idx = list(SUPPORTED_TASKS).index(default_task)
-    a1, a2, a3 = st.columns([1.4, 1.3, 1.3])
+    a1, a2, a3 = st.columns([1.4, 1.3, 1.3], vertical_alignment="bottom")
     chosen_task = a1.selectbox(
         "Target Swapdel Task",
         list(SUPPORTED_TASKS),
@@ -383,7 +390,10 @@ def render_explorer_section(service) -> None:
             st.error(f"Could not open Model Lab: {exc}")
 
     with st.container(border=True):
-        st.markdown("**Compatibility Check & Controlled Inference Test**")
+        render_panel_header(
+            "Compatibility Check & Controlled Inference Test",
+            "Explicit download confirmation required unless local weights are already cached",
+        )
         cached_ok = bool(detail.get("already_cached_locally"))
         if cached_ok:
             st.caption("Model weights are already present in local cache.")
@@ -462,9 +472,9 @@ def render_explorer_section(service) -> None:
             )
             render_html(
                 f"""
-                <div class="saas-card" style="padding:0.85rem 1rem;margin-top:0.65rem;background:#F8FAFC;">
+                <div class="saas-card saas-card--compact ui-subcard">
                     <div class="saas-label">Controlled Inference Output</div>
-                    <div style="font-weight:600;color:#0F172A;">{html.escape(last_test['summary'])}</div>
+                    <div class="saas-value">{html.escape(last_test['summary'])}</div>
                     <div class="saas-meta">Device: <strong>{html.escape(last_test['device'])}</strong> &middot; Load: {last_test['load_time_ms']:.1f} ms &middot; Inference: {last_test['inference_time_ms']:.1f} ms &middot; Weights: {html.escape(mem_info)}</div>
                 </div>
                 """

@@ -17,9 +17,12 @@ from core.playground import (
 from ui.components import (
     badge_html,
     get_ticket_service,
+    render_empty_state,
     render_html,
-    render_metric_strip,
+    render_kpi_grid,
     render_page_header,
+    render_panel_header,
+    render_section_header,
 )
 
 PLAYGROUND_PRESETS = [
@@ -58,11 +61,11 @@ def _render_single_run_output(run: Dict[str, Any], title_prefix: str = "") -> No
     heading = f"{title_prefix}{run['display_name']}"
     render_html(
         f"""
-        <div class="saas-card" style="padding:1rem 1.2rem;">
+        <div class="saas-card saas-card--compact">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
                 <div>
                     <div class="saas-label">{html.escape(run['task'])} &middot; {html.escape(role_tag)}</div>
-                    <div style="font-weight:600;font-size:1rem;color:#0F172A;">{html.escape(heading)}</div>
+                    <div class="saas-value">{html.escape(heading)}</div>
                     <div class="saas-meta"><code>{html.escape(run['model_id'])}</code> &middot; rev <code>{html.escape(rev_short)}</code></div>
                 </div>
                 <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
@@ -74,31 +77,35 @@ def _render_single_run_output(run: Dict[str, Any], title_prefix: str = "") -> No
         """
     )
 
-    render_metric_strip(
+    render_kpi_grid(
         [
             {
                 "label": "Inference Latency",
                 "value": f"{run['inference_time_ms']:.1f} ms",
                 "meta": "Measured forward execution",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Model Load Time",
                 "value": f"{run['load_time_ms']:.1f} ms",
                 "meta": load_label,
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Device & Size",
-                "value": str(run["device"]),
+                "value": str(run["device"]).upper(),
                 "meta": f"Weights: {size_str}",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Predicted Output",
-                "value": str(run["predicted_label"])[:36],
+                "value": str(run["predicted_label"])[:24],
                 "meta": (
                     f"Score: {run['top_score']:.4f}"
                     if run.get("top_score") is not None
                     else f"Rev: {rev_short}"
                 ),
+                "tone_cls": "is-ok" if status == "SUCCESS" else "is-danger",
             },
         ]
     )
@@ -136,19 +143,17 @@ def _render_task_parameter_controls(task: str, key_prefix: str) -> Dict[str, Any
             height=70,
             key=f"{key_prefix}_zs_labels",
         )
-        c1, c2 = st.columns([2.2, 1.0])
+        c1, c2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
         template_txt = c1.text_input(
             "Hypothesis Template (must include {})",
             value=CLASSIFICATION_HYPOTHESIS_TEMPLATE,
             key=f"{key_prefix}_zs_tmpl",
         )
-        with c2:
-            st.write("")
-            multi_lbl = st.checkbox(
-                "Multi-label (independent probabilities)",
-                value=False,
-                key=f"{key_prefix}_zs_multi",
-            )
+        multi_lbl = c2.checkbox(
+            "Multi-label (independent probabilities)",
+            value=False,
+            key=f"{key_prefix}_zs_multi",
+        )
         return {
             "candidate_labels": labels_txt,
             "hypothesis_template": template_txt,
@@ -201,7 +206,7 @@ def render() -> None:
 
     render_html(
         """
-        <div class="saas-card" style="padding:0.8rem 1.15rem;margin-bottom:1rem;">
+        <div class="saas-card saas-card--compact">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <span class="saas-meta" style="margin:0;">
                     <strong>Isolated Sandbox:</strong> Reuses Swapdel's shared cached <code>ModelManager</code>. Never persists support tickets or auto-promotes experimental models to production.
@@ -215,13 +220,6 @@ def render() -> None:
     if "playground_history" not in st.session_state:
         st.session_state["playground_history"] = []
 
-    mode = st.radio(
-        "Playground Mode",
-        ["Single Model Inference", "Side-by-Side Comparison"],
-        horizontal=True,
-        key="pg_mode",
-    )
-
     model_map = {m["key"]: m for m in all_models}
     keys_ordered = list(model_map.keys())
 
@@ -230,43 +228,56 @@ def render() -> None:
         tag = "Experimental" if m["is_experimental"] else "Production"
         return f"{m['display_name']} · {m['model_id']} [{m['task']} · {m['status']} · {tag}]"
 
-    # --- Model Selection ---
-    col_sel1, col_sel2 = st.columns(2 if mode == "Side-by-Side Comparison" else [2.2, 1.0])
-    with col_sel1:
-        model_a_key = st.selectbox(
-            "Model A" if mode == "Side-by-Side Comparison" else "Select Registered Model",
-            options=keys_ordered,
-            format_func=_fmt_model_option,
-            key="pg_model_a",
+    # --- Model Selection (device selector stays fixed in place across modes) ---
+    render_section_header(
+        "Model & Runtime Configuration",
+        "Choose single or side-by-side inference with task-native parameters",
+    )
+    with st.container(border=True):
+        mode_c1, mode_c2 = st.columns([2.4, 1.0], vertical_alignment="bottom")
+        mode = mode_c1.radio(
+            "Playground Mode",
+            ["Single Model Inference", "Side-by-Side Comparison"],
+            horizontal=True,
+            key="pg_mode",
         )
-    active_task = model_map[model_a_key]["task"]
-
-    model_b_key = None
-    if mode == "Side-by-Side Comparison":
-        compatible_b = [k for k in keys_ordered if model_map[k]["task"] == active_task]
-        default_b_idx = 1 if len(compatible_b) > 1 else 0
-        with col_sel2:
-            model_b_key = st.selectbox(
-                "Model B (Compatible Task)",
-                options=compatible_b,
-                index=default_b_idx,
-                format_func=_fmt_model_option,
-                key="pg_model_b",
-            )
-    else:
-        with col_sel2:
-            cuda_ok = service.is_cuda_available()
-            dev_opts = ["cpu", "cuda"] if cuda_ok else ["cpu"]
-            device_pref = st.selectbox("Execution Device", dev_opts, key="pg_device_single")
-
-    if mode == "Side-by-Side Comparison":
         cuda_ok = service.is_cuda_available()
         dev_opts = ["cpu", "cuda"] if cuda_ok else ["cpu"]
-        device_pref = st.selectbox("Execution Device", dev_opts, key="pg_device_cmp")
+        device_pref = mode_c2.selectbox("Execution Device", dev_opts, key="pg_device_pref")
+
+        if mode == "Side-by-Side Comparison":
+            col_sel1, col_sel2 = st.columns(2, gap="medium")
+            with col_sel1:
+                model_a_key = st.selectbox(
+                    "Model A",
+                    options=keys_ordered,
+                    format_func=_fmt_model_option,
+                    key="pg_model_a",
+                )
+            active_task = model_map[model_a_key]["task"]
+            compatible_b = [k for k in keys_ordered if model_map[k]["task"] == active_task]
+            default_b_idx = 1 if len(compatible_b) > 1 else 0
+            with col_sel2:
+                model_b_key = st.selectbox(
+                    "Model B (Compatible Task)",
+                    options=compatible_b,
+                    index=default_b_idx,
+                    format_func=_fmt_model_option,
+                    key="pg_model_b",
+                )
+        else:
+            model_b_key = None
+            model_a_key = st.selectbox(
+                "Select Registered Model",
+                options=keys_ordered,
+                format_func=_fmt_model_option,
+                key="pg_model_a",
+            )
+            active_task = model_map[model_a_key]["task"]
 
     # --- Large Input Editor ---
     with st.container(border=True):
-        st.markdown("**Input Text Editor**")
+        render_panel_header("Input Text Editor", "Load a sample preset or type custom text to test")
         preset_cols = st.columns(len(PLAYGROUND_PRESETS))
         for idx, (pcol, (plabel, ptext)) in enumerate(zip(preset_cols, PLAYGROUND_PRESETS)):
             pcol.button(
@@ -291,7 +302,10 @@ def render() -> None:
 
     # --- Supported Task Parameters ---
     with st.container(border=True):
-        st.markdown(f"**Inference Parameters (`{active_task}`)**")
+        render_panel_header(
+            f"Inference Parameters ({active_task})",
+            "Validated against active Hugging Face task pipeline",
+        )
         params_dict = _render_task_parameter_controls(active_task, key_prefix=f"pg_{active_task}")
 
     run_label = (
@@ -347,7 +361,10 @@ def render() -> None:
     last_exp = st.session_state.get("playground_last_exp")
     if last_exp:
         runs = last_exp["runs"]
-        st.markdown('<div class="section-kicker">Execution Output &amp; Metrics</div>', unsafe_allow_html=True)
+        render_section_header(
+            "Execution Output & Metrics",
+            f"Mode: {last_exp['mode']} · Task: {last_exp['task']}",
+        )
         if last_exp["mode"] == "compare" and len(runs) == 2:
             cmp_rows = [
                 {
@@ -377,7 +394,7 @@ def render() -> None:
                     f"Measured latency delta: **{faster['display_name']}** completed inference {diff_ms:.1f} ms faster."
                 )
 
-            c_left, c_right = st.columns(2)
+            c_left, c_right = st.columns(2, gap="medium")
             with c_left:
                 _render_single_run_output(runs[0], title_prefix="Model A · ")
             with c_right:
@@ -385,18 +402,17 @@ def render() -> None:
         else:
             _render_single_run_output(runs[0])
     else:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>Ready for interactive model experimentation</h4>
-                <p>Select a registered model, configure parameters above, and click <strong>Run Inference &rarr;</strong> to inspect live outputs and latencies.</p>
-            </div>
-            """
+        render_empty_state(
+            "Ready for interactive model experimentation",
+            "Select a registered model, configure parameters above, and click Run Inference → to inspect live outputs and latencies.",
         )
 
     # --- Session Experiment History ---
     history: List[Dict[str, Any]] = st.session_state.get("playground_history", [])
-    st.markdown('<div class="section-kicker">Session Experiment History</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Session Experiment History",
+        f"{len(history)} run(s) recorded in this browser session",
+    )
     if not history:
         st.caption("No Playground experiments recorded in this session yet.")
         return
@@ -423,7 +439,9 @@ def render() -> None:
 
     exp_ids = [e["experiment_id"] for e in history]
     exp_by_id = {e["experiment_id"]: e for e in history}
-    h1, h2, h3, h4, h5 = st.columns([1.8, 1.15, 0.9, 0.9, 0.95])
+    h1, h2, h3, h4, h5 = st.columns(
+        [1.8, 1.15, 0.9, 0.9, 0.95], vertical_alignment="bottom"
+    )
     sel_exp_id = h1.selectbox(
         "Experiment to Replay",
         options=exp_ids,

@@ -100,3 +100,78 @@ def test_styles_enforce_controlled_interaction_rules():
     assert "prefers-reduced-motion: reduce" in css_lower
     assert "cubic-bezier(0.2, 0.8, 0.2, 1)" in css_lower
     assert "transition: blur" not in css_lower and "filter var(" not in css_lower
+
+
+def test_consistent_subpages_functional_flow(monkeypatch, tmp_path):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    from core.model_router import ModelRouter
+    from core.ticket_analyzer import TicketAnalyzer
+    from database.sqlite_store import SQLiteStore
+    from services.ticket_service import TicketService
+    from tests.test_model_router import _FakeManager
+    from ui.components import get_ticket_service
+
+    store = SQLiteStore(db_path=tmp_path / "consistent_ui.db")
+    service = TicketService(store=store)
+    service._analyzer = TicketAnalyzer(router=ModelRouter(manager=_FakeManager()))
+    service.create_ticket("My payment was deducted twice for invoice 1001.")
+    monkeypatch.setattr(
+        service,
+        "discover_hub_models",
+        lambda **kwargs: {"models": [], "total_fetched": 0, "from_cache": True, "error": None},
+    )
+
+    get_ticket_service.clear()
+    for mod_path in (
+        "ui.components.get_ticket_service",
+        "ui.dashboard.get_ticket_service",
+        "ui.new_ticket.get_ticket_service",
+        "ui.bulk_upload.get_ticket_service",
+        "ui.ticket_queue.get_ticket_service",
+        "ui.knowledge_base_page.get_ticket_service",
+        "ui.model_registry_page.get_ticket_service",
+        "ui.model_monitor.get_ticket_service",
+        "ui.model_lab.get_ticket_service",
+        "ui.playground.get_ticket_service",
+    ):
+        monkeypatch.setattr(mod_path, lambda: service)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=45)
+    at.run()
+    assert not at.exception, at.exception
+
+    # Ticket Queue view callback & detail rendering
+    at.button(key="nav_Ticket Queue").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Ticket Queue")
+    at.button(key="qview_All Tickets").click().run()
+    assert not at.exception, at.exception
+
+    # Knowledge Base renders KPI grid + search controls
+    at.button(key="nav_Knowledge Base").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Knowledge Base")
+    assert any("ui-kpi-grid" in m.value for m in at.markdown)
+
+    # Model Registry + Explorer subview toggle
+    at.button(key="nav_Model Registry").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Model Registry")
+    at.button(key="reg_subview_explorer").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Model Explorer")
+
+    # Model Monitor renders routing telemetry & Altair latency chart
+    at.button(key="nav_Model Monitor").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Model Monitor")
+
+    # Model Playground mode toggle keeps Execution Device mounted
+    at.button(key="nav_Model Playground").click().run()
+    assert not at.exception, at.exception
+    _assert_no_indented_html_blocks(at, "Model Playground")
+    at.radio(key="pg_mode").set_value("Side-by-Side Comparison").run()
+    assert not at.exception, at.exception
+    assert at.selectbox(key="pg_device_pref") is not None
+
+    get_ticket_service.clear()

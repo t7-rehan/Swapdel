@@ -2,6 +2,7 @@
 
 import html
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -16,10 +17,14 @@ from config.settings import (
 from ui.components import (
     badge_html,
     get_ticket_service,
+    render_empty_state,
     render_html,
-    render_metric_strip,
+    render_kpi_grid,
     render_page_header,
+    render_panel_header,
     render_routing_strategy_selector,
+    render_section_header,
+    style_swapdel_chart,
 )
 
 MODEL_SHORT_LABELS = {
@@ -39,7 +44,11 @@ MODEL_SHORT_LABELS = {
 def _render_routing_planner_fragment(service) -> None:
     """Scoped fragment so planner changes avoid re-running full Monitor DB queries."""
     with st.container(border=True):
-        c1, c2, c3 = st.columns([1.2, 1.0, 1.3])
+        render_panel_header(
+            "Candidate Selection Preview",
+            "Simulate which registered model runs under each strategy and language",
+        )
+        c1, c2, c3 = st.columns([1.2, 1.0, 1.3], vertical_alignment="bottom")
         p_task = c1.selectbox(
             "Task",
             ["classification", "sentiment", "embedding", "translation"],
@@ -59,11 +68,11 @@ def _render_routing_planner_fragment(service) -> None:
 
         render_html(
             f"""
-            <div class="saas-card" style="padding:0.85rem 1rem;margin:0.4rem 0 0.75rem 0;">
+            <div class="saas-card saas-card--compact ui-subcard">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
                     <div>
                         <div class="saas-label">Selected Model ({html.escape(p_strategy)})</div>
-                        <div style="font-weight:600;color:#0F172A;"><code>{html.escape(sel['model_id'])}</code> &middot; {html.escape(sel['display_name'])}</div>
+                        <div style="font-weight:600;color:var(--text-primary);"><code>{html.escape(sel['model_id'])}</code> &middot; {html.escape(sel['display_name'])}</div>
                     </div>
                     {badge_html("Loaded" if sel["is_loaded"] else "Lazy-Load Ready", "green" if sel["is_loaded"] else "blue")}
                 </div>
@@ -91,6 +100,38 @@ def _render_routing_planner_fragment(service) -> None:
         st.dataframe(pd.DataFrame(cand_rows), width="stretch", hide_index=True)
 
 
+def _build_monitor_latency_chart(perf: pd.DataFrame) -> alt.Chart:
+    """Build a light-mode horizontal bar chart of average model inference latency."""
+    sorted_models = perf.sort_values("avg_latency_ms", ascending=False)["model"].tolist()
+    base = alt.Chart(perf)
+    bars = base.mark_bar(height=18, cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#2563EB").encode(
+        y=alt.Y(
+            "model:N",
+            sort=sorted_models,
+            title=None,
+            axis=alt.Axis(labelLimit=145, labelColor="#334155", labelFontSize=11, domain=False, ticks=False),
+        ),
+        x=alt.X(
+            "avg_latency_ms:Q",
+            title="Avg Latency (ms)",
+            axis=alt.Axis(gridColor="#F1F5F9", domainColor="#E2E8F0", labelColor="#64748B", titleColor="#64748B", titleFontSize=11),
+        ),
+        tooltip=[
+            alt.Tooltip("model:N", title="Model"),
+            alt.Tooltip("requests:Q", title="Requests", format="d"),
+            alt.Tooltip("avg_latency_ms:Q", title="Avg (ms)", format=".1f"),
+            alt.Tooltip("max_latency_ms:Q", title="Max (ms)", format=".1f"),
+            alt.Tooltip("avg_load_ms:Q", title="Avg Load (ms)", format=".1f"),
+        ],
+    )
+    labels = base.mark_text(align="left", baseline="middle", dx=6, fontSize=11, color="#475569").encode(
+        y=alt.Y("model:N", sort=sorted_models),
+        x=alt.X("avg_latency_ms:Q"),
+        text=alt.Text("avg_latency_ms:Q", format=".1f"),
+    )
+    return style_swapdel_chart(bars + labels, height=220, right_pad=28)
+
+
 def _render_routing_dashboard(service) -> None:
     """Render Model Routing Dashboard: live candidate planner, executed routing log, and fallbacks."""
     metrics = service.get_routing_dashboard_metrics()
@@ -99,7 +140,7 @@ def _render_routing_dashboard(service) -> None:
 
     render_html(
         f"""
-        <div class="saas-card" style="padding:0.9rem 1.2rem;margin-bottom:0.9rem;">
+        <div class="saas-card saas-card--compact">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                     <div class="saas-label">Active Execution Hardware</div>
@@ -115,38 +156,43 @@ def _render_routing_dashboard(service) -> None:
     )
 
     avg_lat_str = f"{metrics['avg_latency_ms']:.1f} ms" if metrics["avg_latency_ms"] is not None else "—"
-    render_metric_strip(
+    render_section_header("Routing Telemetry", "Dynamic selection counts, fallbacks, and runtime latency")
+    render_kpi_grid(
         [
             {
-                "label": "Routed Model Calls",
+                "label": "Routed Calls",
                 "value": str(metrics["total_routed"]),
                 "meta": "Persisted dynamic selections",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Fallback Events",
                 "value": str(metrics["fallback_count"]),
                 "meta": "Recovered primary errors",
+                "tone_cls": "is-warn" if metrics["fallback_count"] > 0 else "is-ok",
             },
             {
                 "label": "Avg Routed Latency",
                 "value": avg_lat_str,
                 "meta": "Measured execution duration",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Top Strategy Used",
                 "value": str(metrics["top_strategy"]),
                 "meta": "Most frequent active policy",
+                "tone_cls": "is-accent",
             },
         ]
     )
 
-    st.markdown('<div class="section-kicker">Interactive Routing Strategy Planner</div>', unsafe_allow_html=True)
+    render_section_header("Interactive Routing Strategy Planner", "Live strategy inspection against active registry")
     _render_routing_planner_fragment(service)
 
     events = metrics["events"]
     fallback_rows = metrics["fallback_rows"]
 
-    st.markdown('<div class="section-kicker">Fallback Events Log</div>', unsafe_allow_html=True)
+    render_section_header("Fallback Events Log", "Recorded primary-model failovers")
     if fallback_rows:
         fb_table = []
         for ev in fallback_rows:
@@ -170,16 +216,13 @@ def _render_routing_dashboard(service) -> None:
             )
         st.dataframe(pd.DataFrame(fb_table), width="stretch", hide_index=True)
     else:
-        render_html(
-            """
-            <div class="empty-state" style="padding:1.15rem 1.25rem;">
-                <h4>No fallback events recorded</h4>
-                <p>Preferred models succeeded across logged requests. If a primary model fails, automatic fallbacks appear here.</p>
-            </div>
-            """
+        render_empty_state(
+            "No fallback events recorded",
+            "Preferred models succeeded across logged requests. Automatic fallbacks appear here if a primary model fails.",
+            compact=True,
         )
 
-    st.markdown('<div class="section-kicker">Executed Routing Decisions</div>', unsafe_allow_html=True)
+    render_section_header("Executed Routing Decisions", f"Latest {len(events)} recorded ticket routings")
     if events:
         hist_rows = []
         for ev in events:
@@ -204,13 +247,9 @@ def _render_routing_dashboard(service) -> None:
             )
         st.dataframe(pd.DataFrame(hist_rows), width="stretch", hide_index=True)
     else:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>No routed ticket executions logged yet</h4>
-                <p>Submit or analyze a ticket on <strong>Overview</strong> or <strong>New Ticket</strong> to inspect dynamic model selections and actual execution latencies.</p>
-            </div>
-            """
+        render_empty_state(
+            "No routed ticket executions logged yet",
+            "Submit or analyze a ticket on Overview or New Ticket to inspect dynamic model selections and actual latencies.",
         )
 
 
@@ -220,13 +259,9 @@ def _render_inference_telemetry(service) -> None:
     total_success = stats["total_success"]
     total_failed = stats["total_failed"]
     if total_success == 0 and total_failed == 0:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>No inference logs recorded yet</h4>
-                <p>Analyze a customer ticket on <strong>Overview</strong> or <strong>New Ticket</strong> to populate real latency and execution telemetry.</p>
-            </div>
-            """
+        render_empty_state(
+            "No inference logs recorded yet",
+            "Analyze a customer ticket on Overview or New Ticket to populate real latency and execution telemetry.",
         )
         return
 
@@ -237,61 +272,74 @@ def _render_inference_telemetry(service) -> None:
         else "0.0 ms (Cached)"
     )
 
-    render_metric_strip(
+    render_section_header("Execution Summary", "Aggregated directly from SQLite inference logs")
+    render_kpi_grid(
         [
             {
                 "label": "Successful Requests",
                 "value": str(total_success),
                 "meta": "Completed model calls",
+                "tone_cls": "is-ok",
             },
             {
                 "label": "Failed Requests",
                 "value": str(total_failed),
                 "meta": "Logged runtime/hub errors",
+                "tone_cls": "is-danger" if total_failed > 0 else "is-ok",
             },
             {
                 "label": "Avg. Inference Latency",
                 "value": avg_inf,
                 "meta": "Across successful calls",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Avg. Model Load Time",
                 "value": avg_load,
                 "meta": "Cold-start initialization",
+                "tone_cls": "is-accent",
             },
         ]
     )
 
     if stats["per_model"]:
-        col_l, col_r = st.columns([1.2, 1])
+        render_section_header("Per-Model Performance Breakdown", "Latency distribution and request volume")
+        col_l, col_r = st.columns([1.2, 1], gap="medium")
         perf = pd.DataFrame(stats["per_model"])
         perf["model"] = perf["model_id"].map(lambda m: MODEL_SHORT_LABELS.get(m, m))
         perf["avg_latency_ms"] = perf["avg_latency_ms"].round(1)
         perf["max_latency_ms"] = perf["max_latency_ms"].round(1)
         perf["avg_load_ms"] = perf["avg_load_ms"].round(1)
         with col_l:
-            st.markdown('<div class="section-kicker">Individual Model Performance</div>', unsafe_allow_html=True)
-            perf_view = perf[
-                ["model", "requests", "avg_latency_ms", "max_latency_ms", "avg_load_ms"]
-            ].rename(
-                columns={
-                    "model": "Model",
-                    "requests": "Requests",
-                    "avg_latency_ms": "Avg Latency (ms)",
-                    "max_latency_ms": "Max Latency (ms)",
-                    "avg_load_ms": "Avg Load (ms)",
-                }
-            )
-            st.dataframe(perf_view, width="stretch", hide_index=True)
+            with st.container(border=True):
+                render_panel_header(
+                    "Individual Model Performance",
+                    "Request counts, mean/peak execution speed, and load timing",
+                )
+                perf_view = perf[
+                    ["model", "requests", "avg_latency_ms", "max_latency_ms", "avg_load_ms"]
+                ].rename(
+                    columns={
+                        "model": "Model",
+                        "requests": "Requests",
+                        "avg_latency_ms": "Avg Latency (ms)",
+                        "max_latency_ms": "Max Latency (ms)",
+                        "avg_load_ms": "Avg Load (ms)",
+                    }
+                )
+                st.dataframe(perf_view, width="stretch", hide_index=True, height=220)
 
         with col_r:
-            st.markdown('<div class="section-kicker">Average Inference Latency (ms)</div>', unsafe_allow_html=True)
-            chart_df = perf.set_index("model")["avg_latency_ms"]
-            st.bar_chart(chart_df)
+            with st.container(border=True):
+                render_panel_header(
+                    "Average Inference Latency (ms)",
+                    "Measured mean runtime execution time per model",
+                )
+                st.altair_chart(_build_monitor_latency_chart(perf), width="stretch", theme=None)
 
     events = service.list_inference_events(limit=250)
     df = pd.DataFrame(events)
-    st.markdown('<div class="section-kicker">Recent Execution History (Latest 250)</div>', unsafe_allow_html=True)
+    render_section_header("Recent Execution History", f"Latest {len(df)} recorded inference events")
     if "model_revision" not in df.columns:
         df["model_revision"] = ""
     if "config_hash" not in df.columns:

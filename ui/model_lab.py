@@ -2,6 +2,7 @@
 
 import html
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -13,9 +14,13 @@ from evaluation.lab_dataset import LAB_EVAL_DATASET
 from ui.components import (
     badge_html,
     get_ticket_service,
+    render_empty_state,
     render_html,
-    render_metric_strip,
+    render_kpi_grid,
     render_page_header,
+    render_panel_header,
+    render_section_header,
+    style_swapdel_chart,
 )
 
 TASK_LABELS = {
@@ -27,6 +32,59 @@ DATASETS = {
     "Model Lab Held-Out Test Set (n=21)": LAB_EVAL_DATASET,
     "Phase 4 Development Eval Set (n=28)": DEV_EVAL_DATASET,
 }
+
+
+def _build_lab_grouped_chart(
+    summary_df: pd.DataFrame,
+    value_cols: list[str],
+    palette: list[str],
+    x_title: str,
+    val_format: str,
+) -> alt.Chart:
+    """Build a crisp light-mode grouped horizontal bar chart for Model Lab metrics."""
+    melted = summary_df[["Model"] + value_cols].melt(
+        id_vars=["Model"],
+        value_vars=value_cols,
+        var_name="Metric",
+        value_name="Value",
+    )
+    model_order = summary_df["Model"].tolist()
+    chart = (
+        alt.Chart(melted)
+        .mark_bar(height=12, cornerRadiusTopRight=3, cornerRadiusBottomRight=3)
+        .encode(
+            y=alt.Y(
+                "Model:N",
+                sort=model_order,
+                title=None,
+                axis=alt.Axis(labelLimit=130, labelColor="#334155", labelFontSize=11, domain=False, ticks=False),
+            ),
+            yOffset=alt.YOffset("Metric:N", sort=value_cols),
+            x=alt.X(
+                "Value:Q",
+                title=x_title,
+                axis=alt.Axis(gridColor="#F1F5F9", domainColor="#E2E8F0", labelColor="#64748B", titleColor="#64748B", titleFontSize=11),
+            ),
+            color=alt.Color(
+                "Metric:N",
+                scale=alt.Scale(domain=value_cols, range=palette),
+                legend=alt.Legend(
+                    orient="bottom",
+                    direction="horizontal",
+                    title=None,
+                    symbolType="square",
+                    labelColor="#475569",
+                    labelFontSize=11,
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip("Model:N"),
+                alt.Tooltip("Metric:N"),
+                alt.Tooltip("Value:Q", format=val_format),
+            ],
+        )
+    )
+    return style_swapdel_chart(chart, height=220, right_pad=16)
 
 
 def render() -> None:
@@ -45,7 +103,7 @@ def render() -> None:
 
     render_html(
         """
-        <div class="saas-card" style="padding:0.85rem 1.15rem; margin-bottom:1.1rem;">
+        <div class="saas-card saas-card--compact">
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                 <span class="saas-meta" style="margin:0;">
                     <strong>Production Isolation:</strong> Experimental models added or tested in Model Lab never automatically replace Swapdel's production models.
@@ -57,10 +115,17 @@ def render() -> None:
     )
 
     # --- Section 1: Task & Model Selection + Dynamic Registration ---
-    col_cfg, col_add = st.columns([1.35, 1])
+    render_section_header(
+        "Benchmark Setup & Candidates",
+        "Choose 2+ compatible models or register an experimental Hub repo",
+    )
+    col_cfg, col_add = st.columns([1.35, 1], gap="medium")
     with col_cfg:
         with st.container(border=True):
-            st.markdown("**1. Select Compatible Models to Compare**")
+            render_panel_header(
+                "1. Select Compatible Models to Compare",
+                "Evaluate registered production & experimental candidates on identical samples",
+            )
             selected_task = st.selectbox(
                 "Evaluation Task",
                 list(SUPPORTED_TASKS),
@@ -96,7 +161,7 @@ def render() -> None:
             dataset = DATASETS[dataset_name]
 
             cuda_ready = service.is_cuda_available()
-            c_dev, c_cold = st.columns(2)
+            c_dev, c_cold = st.columns(2, vertical_alignment="bottom")
             device_options = ["cpu", "cuda"] if cuda_ready else ["cpu"]
             device_pref = c_dev.selectbox(
                 "Execution Device",
@@ -113,7 +178,10 @@ def render() -> None:
 
     with col_add:
         with st.container(border=True):
-            st.markdown("**Add Hugging Face Model ID**")
+            render_panel_header(
+                "2. Add Hugging Face Model ID",
+                "Register an experimental repository ID safely for lab benchmarking",
+            )
             new_model_id = st.text_input(
                 "Hugging Face Model ID",
                 placeholder="e.g. typeform/distilbert-base-uncased-mnli",
@@ -211,13 +279,9 @@ def render() -> None:
     # --- Section 2: Benchmark Results, Charts, Confusion Matrices & CSV Export ---
     last_run = st.session_state.get("lab_last_run")
     if not last_run:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>Ready to benchmark models</h4>
-                <p>Select two or more models for a task above and click <strong>Run Model Comparison &rarr;</strong> to measure real latency, accuracy, F1, and confusion matrices.</p>
-            </div>
-            """
+        render_empty_state(
+            "Ready to benchmark models",
+            "Select two or more models for a task above and click Run Model Comparison → to measure real latency, accuracy, F1, and confusion matrices.",
         )
     else:
         results = last_run["results"]
@@ -227,33 +291,43 @@ def render() -> None:
         best_f1 = max(results, key=lambda r: r.macro_f1)
         fastest_warm = min(results, key=lambda r: r.warm_avg_latency_ms)
 
-        st.markdown('<div class="section-kicker">Benchmark Highlights</div>', unsafe_allow_html=True)
-        render_metric_strip(
+        render_section_header(
+            "Benchmark Highlights",
+            f"{last_run['task']} · {last_run['dataset_name']}",
+        )
+        render_kpi_grid(
             [
                 {
                     "label": "Best Macro F1",
                     "value": f"{best_f1.macro_f1:.3f}",
                     "meta": best_f1.display_name,
+                    "tone_cls": "is-ok",
                 },
                 {
                     "label": "Fastest Warm Latency",
                     "value": f"{fastest_warm.warm_avg_latency_ms:.1f} ms",
                     "meta": fastest_warm.display_name,
+                    "tone_cls": "is-accent",
                 },
                 {
                     "label": "Models Compared",
                     "value": str(len(results)),
                     "meta": last_run["task"],
+                    "tone_cls": "is-accent",
                 },
                 {
                     "label": "Test Samples",
                     "value": str(len(results[0].predictions)),
                     "meta": last_run["dataset_name"],
+                    "tone_cls": "is-accent",
                 },
             ]
         )
 
-        st.markdown('<div class="section-kicker">Side-by-Side Comparison Table</div>', unsafe_allow_html=True)
+        render_section_header(
+            "Side-by-Side Comparison Table",
+            "Precision, Recall, Macro F1, cold load, and warm average latency",
+        )
         st.dataframe(summary_df, width="stretch", hide_index=True)
 
         c_exp1, c_exp2, _ = st.columns([1.3, 1.4, 3.3])
@@ -272,18 +346,39 @@ def render() -> None:
             width="stretch",
         )
 
-        chart_l, chart_r = st.columns(2)
+        render_section_header("Quality & Latency Charts", "Aligned visual comparison across benchmarked models")
+        chart_l, chart_r = st.columns(2, gap="medium")
         with chart_l:
-            st.markdown('<div class="section-kicker">Accuracy & Macro F1</div>', unsafe_allow_html=True)
-            score_chart = summary_df.set_index("Model")[["Accuracy", "Macro F1"]]
-            st.bar_chart(score_chart)
+            with st.container(border=True):
+                render_panel_header("Accuracy & Macro F1", "Classification quality scores on selected dataset")
+                st.altair_chart(
+                    _build_lab_grouped_chart(
+                        summary_df,
+                        ["Accuracy", "Macro F1"],
+                        ["#2563EB", "#0F172A"],
+                        "Score (0 – 1)",
+                        ".3f",
+                    ),
+                    width="stretch",
+                    theme=None,
+                )
 
         with chart_r:
-            st.markdown('<div class="section-kicker">Latency Profile (ms)</div>', unsafe_allow_html=True)
-            lat_chart = summary_df.set_index("Model")[["Cold 1st Inf (ms)", "Warm Avg Inf (ms)"]]
-            st.bar_chart(lat_chart)
+            with st.container(border=True):
+                render_panel_header("Latency Profile (ms)", "Cold first-inference vs. warm average per sample")
+                st.altair_chart(
+                    _build_lab_grouped_chart(
+                        summary_df,
+                        ["Cold 1st Inf (ms)", "Warm Avg Inf (ms)"],
+                        ["#D97706", "#2563EB"],
+                        "Latency (ms)",
+                        ".1f",
+                    ),
+                    width="stretch",
+                    theme=None,
+                )
 
-        st.markdown('<div class="section-kicker">Per-Model Confusion Matrix & Class Metrics</div>', unsafe_allow_html=True)
+        render_section_header("Per-Model Confusion Matrix & Class Metrics", "Inspect expected vs predicted matrix and class F1")
         tabs = st.tabs([r.display_name for r in results])
         for tab, res in zip(tabs, results):
             with tab:
@@ -294,7 +389,7 @@ def render() -> None:
                 )
                 render_html(
                     f"""
-                    <div class="saas-card" style="padding:0.9rem 1.15rem;">
+                    <div class="saas-card saas-card--compact">
                         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                             <span><strong>{html.escape(res.model_id)}</strong> &middot; {badge_html(res.device_used, 'blue')}</span>
                             <span class="saas-meta" style="margin:0;">Cold load: <strong>{res.cold_load_ms:.1f} ms</strong> &middot; {html.escape(mem_str)}</span>
@@ -302,15 +397,17 @@ def render() -> None:
                     </div>
                     """
                 )
-                m_col1, m_col2 = st.columns([1.2, 1])
+                m_col1, m_col2 = st.columns([1.2, 1], gap="medium")
                 with m_col1:
-                    st.caption("Confusion Matrix (Rows = Expected, Columns = Predicted)")
-                    cm_df = pd.DataFrame(res.confusion_matrix).T
-                    st.dataframe(cm_df, width="stretch")
+                    with st.container(border=True):
+                        render_panel_header("Confusion Matrix", "Rows = Expected, Columns = Predicted")
+                        cm_df = pd.DataFrame(res.confusion_matrix).T
+                        st.dataframe(cm_df, width="stretch")
                 with m_col2:
-                    st.caption("Per-Class Precision, Recall & F1")
-                    cls_df = pd.DataFrame(res.per_class).T.round(3)
-                    st.dataframe(cls_df, width="stretch")
+                    with st.container(border=True):
+                        render_panel_header("Per-Class Metrics", "Precision, Recall & F1")
+                        cls_df = pd.DataFrame(res.per_class).T.round(3)
+                        st.dataframe(cls_df, width="stretch")
 
         with st.expander("Inspect Side-by-Side Predictions"):
             st.dataframe(
@@ -333,7 +430,10 @@ def render() -> None:
             )
 
     # --- Section 3: Configuration Comparison & Automated Regression Gate ---
-    st.markdown('<div class="section-kicker">Configuration Comparison &amp; Automated Regression Gate</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Configuration Comparison & Automated Regression Gate",
+        "Compare proposed candidate settings against active baseline before queueing promotion",
+    )
     eval_task = st.selectbox(
         "Regression Check Task",
         ["sentiment-analysis", "zero-shot-classification"],
@@ -342,10 +442,10 @@ def render() -> None:
     prod_slot = "sentiment" if eval_task == "sentiment-analysis" else "classification"
     active_meta = next((m for m in all_models if m["key"] == prod_slot), None)
 
-    c_base, c_cand = st.columns(2)
+    c_base, c_cand = st.columns(2, gap="medium")
     with c_base:
         with st.container(border=True):
-            st.markdown("**Configuration A (Active Baseline)**")
+            render_panel_header("Configuration A (Active Baseline)", "Production model & threshold baseline")
             base_id = st.text_input(
                 "Baseline Model ID",
                 value=active_meta["model_id"] if active_meta else "",
@@ -368,7 +468,7 @@ def render() -> None:
 
     with c_cand:
         with st.container(border=True):
-            st.markdown("**Configuration B (Proposed Candidate)**")
+            render_panel_header("Configuration B (Proposed Candidate)", "Candidate model, revision & threshold")
             default_cand = (
                 "distilbert/distilbert-base-uncased-finetuned-sst-2-english"
                 if eval_task == "sentiment-analysis"

@@ -2,16 +2,18 @@
 
 import streamlit as st
 
-from config.settings import CLASSIFIER_MODEL_ID, SENTIMENT_MODEL_ID, SIMILARITY_THRESHOLD
+from config.settings import SIMILARITY_THRESHOLD
 from ui.components import (
     get_ticket_service,
     render_analysis_result,
     render_audit_timeline_panel,
+    render_empty_state,
     render_html,
     render_kb_solutions_panel,
     render_page_header,
     render_pipeline_flow,
     render_routing_strategy_selector,
+    render_section_header,
     render_similar_tickets_panel,
 )
 
@@ -51,14 +53,18 @@ def render() -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        col_thresh, col_lang, col_strat, col_tr, col_reset, col_submit = st.columns([1.4, 1.05, 1.25, 1.1, 0.7, 1.15])
-        sim_threshold = col_thresh.slider(
-            "Duplicate similarity threshold",
-            min_value=0.30,
-            max_value=0.95,
-            value=SIMILARITY_THRESHOLD,
-            step=0.05,
-            key="new_ticket_sim_threshold",
+        act_note, act_reset, act_submit = st.columns(
+            [3.2, 0.85, 1.45], vertical_alignment="center"
+        )
+        with act_note:
+            st.caption(
+                "Runs language detection, zero-shot category classification, sentiment, SLA rules, KB search, and duplicate check."
+            )
+        act_reset.button("Reset", type="secondary", on_click=_reset_new_ticket, width="stretch")
+        submitted = act_submit.button("Submit & Analyze →", type="primary", width="stretch")
+
+        col_lang, col_strat, col_thresh, col_tr = st.columns(
+            [1.05, 1.15, 1.35, 1.15], vertical_alignment="bottom"
         )
         nt_lang_choice = col_lang.selectbox(
             "Language",
@@ -69,14 +75,20 @@ def render() -> None:
         nt_lang_override = None if nt_lang_choice == "Auto-Detect" else nt_lang_choice.split(" ")[0]
         with col_strat:
             nt_strategy = render_routing_strategy_selector(service, "new_ticket")
+        sim_threshold = col_thresh.slider(
+            "Duplicate similarity threshold",
+            min_value=0.30,
+            max_value=0.95,
+            value=SIMILARITY_THRESHOLD,
+            step=0.05,
+            key="new_ticket_sim_threshold",
+        )
         translate_opt = col_tr.checkbox(
             "Translate HI/MR → EN",
             value=True,
             key="new_ticket_translate",
             help="Generates an optional English translation for agents while keeping the original message intact.",
         )
-        col_reset.button("Reset", type="secondary", on_click=_reset_new_ticket, width="stretch")
-        submitted = col_submit.button("Submit & Analyze →", type="primary", width="stretch")
 
     if submitted:
         try:
@@ -108,6 +120,10 @@ def render() -> None:
 
     last_res = st.session_state.get("new_ticket_last_result")
     if last_res:
+        render_section_header(
+            "Analysis & Routing Result",
+            f"Ticket #{last_res['ticket_id']} · Persisted in SQLite",
+        )
         render_analysis_result(
             last_res["ticket_id"], last_res["analysis"], sla_info=last_res.get("sla")
         )
@@ -127,14 +143,10 @@ def render() -> None:
             service=service,
             current_ticket=created_ticket,
         )
-        st.markdown('<div class="section-kicker">Execution Pipeline</div>', unsafe_allow_html=True)
+        render_section_header("Execution Pipeline", "6-stage multilingual routing & SLA trace")
         render_pipeline_flow(last_res["analysis"])
     else:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>Ready for live ticket analysis</h4>
-                <p>Enter a customer message above and click <strong>Submit &amp; Analyze &rarr;</strong> to run DeBERTa and 3-class sentiment scoring.</p>
-            </div>
-            """
+        render_empty_state(
+            "Ready for live ticket analysis",
+            "Enter a customer message above and click Submit & Analyze → to run DeBERTa classification, 3-class sentiment scoring, SLA rules, KB retrieval, and duplicate detection.",
         )

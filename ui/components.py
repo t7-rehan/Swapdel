@@ -95,6 +95,78 @@ def render_metric_strip(items: List[Dict[str, str]]) -> None:
     render_html(f'<div class="metric-strip">{cells_html}</div>')
 
 
+def render_section_header(title: str, note: str = "") -> None:
+    """Render an Overview-style uppercase section heading with optional right-aligned note."""
+    note_html = f'<span class="ui-section-note">{html.escape(note)}</span>' if note else ""
+    render_html(
+        f"""
+        <div class="ui-section-head">
+            <span class="ui-section-title">{html.escape(title)}</span>
+            {note_html}
+        </div>
+        """
+    )
+
+
+def render_panel_header(title: str, subtitle: str = "") -> None:
+    """Render a consistent title + subtitle header inside bordered cards or chart panels."""
+    sub_html = f'<div class="ui-panel-sub">{html.escape(subtitle)}</div>' if subtitle else ""
+    render_html(
+        f"""
+        <div class="ui-panel-head">
+            <div>
+                <div class="ui-panel-title">{html.escape(title)}</div>
+                {sub_html}
+            </div>
+        </div>
+        """
+    )
+
+
+def render_kpi_grid(cards: List[Dict[str, str]], columns: int = 4) -> None:
+    """Render balanced top-accent KPI cards matching the Overview telemetry grid."""
+    mod_cls = {2: " ui-kpi-grid--2", 3: " ui-kpi-grid--3"}.get(columns, "")
+    cards_html = "".join(
+        f'<div class="ui-kpi-card {c.get("tone_cls", "")}">'
+        f'<div class="ui-kpi-head"><span class="ui-kpi-label">{html.escape(c["label"])}</span>'
+        f'{c.get("badge_html", "")}</div>'
+        f'<div class="ui-kpi-value">{html.escape(c["value"])}</div>'
+        f'<div class="ui-kpi-meta">{html.escape(c.get("meta", ""))}</div>'
+        f"</div>"
+        for c in cards
+    )
+    render_html(f'<div class="ui-kpi-grid{mod_cls}">{cards_html}</div>')
+
+
+def render_empty_state(title: str, body: str, *, compact: bool = False) -> None:
+    """Render a consistent light-mode empty state (full block or compact in-panel notice)."""
+    if compact:
+        render_html(
+            f'<div class="ui-panel-empty"><strong>{html.escape(title)}</strong><div class="saas-meta">{html.escape(body)}</div></div>'
+        )
+        return
+    render_html(
+        f"""
+        <div class="empty-state">
+            <h4>{html.escape(title)}</h4>
+            <p>{html.escape(body)}</p>
+        </div>
+        """
+    )
+
+
+def style_swapdel_chart(chart: Any, *, height: int = 220, right_pad: int = 14) -> Any:
+    """Apply Swapdel's transparent light-mode Vega-Lite styling consistently across pages."""
+    return (
+        chart.properties(
+            height=height,
+            background="transparent",
+            padding={"top": 6, "left": 4, "right": right_pad, "bottom": 4},
+        )
+        .configure_view(stroke=None)
+    )
+
+
 def render_routing_strategy_selector(service: TicketService, key_prefix: str) -> str:
     """Render synchronized routing strategy selector persisted across Streamlit pages."""
     strategies = list(service.get_routing_strategies())
@@ -296,7 +368,7 @@ def render_analysis_result(
     translation_block = ""
     if analysis.translated_message:
         translation_block = (
-            f'<div class="saas-meta" style="margin-top:0.55rem; padding:0.6rem 0.75rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
+            f'<div class="saas-meta ui-subcard">'
             f'<strong>English Translation (Agent Aid · {html.escape(analysis.translation_model_id)}):</strong> '
             f'{html.escape(analysis.translated_message)}</div>'
         )
@@ -351,7 +423,7 @@ def render_analysis_result(
                 <div class="saas-label">Model Execution Telemetry</div>
                 <div class="saas-value">{analysis.inference_time_ms:.1f} ms inference</div>
                 <div class="saas-meta">Initialization time: <strong>{analysis.model_loading_time_ms:.1f} ms</strong></div>
-                <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.85rem 0;" />
+                <hr class="saas-divider" />
                 <div class="saas-meta">
                     <strong>Classifier:</strong> <code>{html.escape(analysis.classifier_model_id)}</code><br/>
                     Init: {analysis.classifier_load_ms:.1f} ms · Inference: {analysis.classifier_inference_ms:.1f} ms
@@ -383,9 +455,9 @@ def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
     if not rows:
         return
 
-    st.markdown(
-        '<div class="section-kicker">Dynamic Model Routing Summary</div>',
-        unsafe_allow_html=True,
+    render_section_header(
+        "Dynamic Model Routing Summary",
+        "Selected models, strategy rationale, latency, and fallback events",
     )
     for dec in rows:
         task_lbl = str(dec.get("task") or "task")
@@ -415,7 +487,7 @@ def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
 
         render_html(
             f"""
-            <div class="saas-card" style="padding:0.85rem 1.1rem;margin-bottom:0.5rem;">
+            <div class="saas-card saas-card--compact">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
                     <div>
                         <span class="saas-label">{html.escape(task_lbl.upper())}</span>
@@ -482,9 +554,9 @@ def render_explainability_panel(
     alts = explainability.get("alternative_categories") or []
     rev_expl = explainability.get("review_explanation") or {}
 
-    st.markdown(
-        '<div class="section-kicker">AI Explainability &amp; Human-Review Decision</div>',
-        unsafe_allow_html=True,
+    render_section_header(
+        "AI Explainability & Human-Review Decision",
+        "Model-native occlusion spans and threshold gate checks",
     )
 
     alt_badges = " ".join(
@@ -494,9 +566,8 @@ def render_explainability_panel(
     spans_html = ""
     if supporting:
         span_items = "".join(
-            f'<div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;'
-            f'padding:0.45rem 0.65rem;margin-top:0.35rem;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
-            f'<span style="font-size:0.88rem;color:#0F172A;">&ldquo;{html.escape(str(sp["text"]))}&rdquo;</span>'
+            f'<div class="ui-subcard" style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">'
+            f'<span style="font-size:0.88rem;color:var(--text-primary);">&ldquo;{html.escape(str(sp["text"]))}&rdquo;</span>'
             f'<span class="pill pill-blue">score drop -{float(sp["score_drop"]):.3f} (without span: {float(sp["ablated_score"]):.3f})</span>'
             f'</div>'
             for sp in supporting
@@ -504,14 +575,13 @@ def render_explainability_panel(
         spans_html = f'<div style="margin-top:0.65rem;"><div class="saas-label">Supporting Text (Model-Native Occlusion)</div>{span_items}</div>'
     else:
         spans_html = (
-            f'<div class="saas-meta" style="margin-top:0.6rem;padding:0.55rem 0.7rem;'
-            f'background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">'
+            f'<div class="saas-meta ui-subcard">'
             f'{html.escape(attr_note or "No span attribution data recorded.")}</div>'
         )
 
     render_html(
         f"""
-        <div class="saas-card" style="padding:1rem 1.25rem;">
+        <div class="saas-card">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;">
                 <div>
                     <div class="saas-label">Model Attribution &amp; Confidence</div>
@@ -551,7 +621,7 @@ def render_explainability_panel(
         dec_tone = "amber" if decision == "NEEDS_REVIEW" else "green"
         render_html(
             f"""
-            <div class="saas-card" style="padding:0.95rem 1.25rem;">
+            <div class="saas-card">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.4rem;">
                     <div class="saas-label">Human-Review Gate Explanation</div>
                     {badge_html(decision or "Evaluated", dec_tone)}
@@ -602,7 +672,7 @@ def render_audit_timeline_panel(
                 )
             render_html(
                 f"""
-                <div class="saas-card" style="padding:0.75rem 1rem;margin-bottom:0.45rem;">
+                <div class="saas-card saas-card--compact">
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
                         <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                             <span class="saas-label">#{idx}</span>
@@ -627,21 +697,24 @@ def render_similar_tickets_panel(
     rerun_scope: Optional[str] = None,
 ) -> None:
     """Render semantically similar tickets with human confirmation controls."""
-    st.markdown('<div class="section-kicker">Similar Tickets (Semantic Duplicate Check)</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Similar Tickets (Semantic Duplicate Check)",
+        "Cosine similarity overlap only — no automatic merges",
+    )
 
     if current_ticket:
         dup_status = current_ticket.get("duplicate_status") or "UNCHECKED"
         dup_target = current_ticket.get("duplicate_of_ticket_id")
         if dup_status == "CONFIRMED_DUPLICATE" and dup_target:
             render_html(
-                f'<div class="saas-card" style="padding:0.75rem 1.1rem; border-color:#FDE68A; background:#FFFBEB;">'
+                f'<div class="saas-card saas-card--compact saas-card--amber">'
                 f'<span class="pill pill-amber">Confirmed Related / Duplicate</span> '
                 f'<span class="saas-meta" style="margin-left:0.5rem;">Linked by agent to <strong>Ticket #{int(dup_target)}</strong> (original ticket preserved).</span>'
                 f'</div>'
             )
         elif dup_status == "NOT_DUPLICATE":
             render_html(
-                '<div class="saas-card" style="padding:0.75rem 1.1rem;">'
+                '<div class="saas-card saas-card--compact saas-card--green">'
                 '<span class="pill pill-green">Marked Distinct</span> '
                 '<span class="saas-meta" style="margin-left:0.5rem;">Agent confirmed this ticket is not a duplicate.</span>'
                 '</div>'
@@ -653,13 +726,10 @@ def render_similar_tickets_panel(
     )
 
     if not similar_tickets:
-        render_html(
-            f"""
-            <div class="empty-state" style="padding:1.5rem 1.25rem;">
-                <h4>No similar tickets detected</h4>
-                <p>No existing tickets exceeded the cosine similarity threshold ({threshold:.2f}).</p>
-            </div>
-            """
+        render_empty_state(
+            "No similar tickets detected",
+            f"No existing tickets exceeded the cosine similarity threshold ({threshold:.2f}).",
+            compact=True,
         )
         return
 
@@ -671,7 +741,7 @@ def render_similar_tickets_panel(
         )
         render_html(
             f"""
-            <div class="saas-card" style="padding:1rem 1.25rem;">
+            <div class="saas-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                     <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
                         <strong>Ticket #{tid}</strong>
@@ -722,26 +792,19 @@ def render_similar_tickets_panel(
 
 def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
     """Display top-3 Knowledge Base solutions and an optional grounded draft response."""
-    st.markdown(
-        '<div class="section-kicker">Knowledge Base Suggested Solutions</div>',
-        unsafe_allow_html=True,
+    render_section_header(
+        "Knowledge Base Suggested Solutions",
+        "Top 3 semantically retrieved excerpts — grounded drafts never auto-send",
     )
 
     matches = getattr(kb_result, "matches", []) or []
-    st.caption(
-        "Top 3 semantically retrieved excerpts from company Knowledge Base documents "
-        "(cosine similarity; grounded drafts never invent policies or auto-send)."
-    )
 
     if not matches:
         reason = getattr(kb_result, "insufficiency_reason", "") or "No relevant KB matches found."
-        render_html(
-            f"""
-            <div class="empty-state" style="padding:1.5rem 1.25rem;">
-                <h4>No reliable Knowledge Base solution found</h4>
-                <p>{html.escape(reason)}</p>
-            </div>
-            """
+        render_empty_state(
+            "No reliable Knowledge Base solution found",
+            reason,
+            compact=True,
         )
         return
 
@@ -750,7 +813,7 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         sim_badge = badge_html(f"Similarity {match['similarity_score']:.3f}", "blue")
         render_html(
             f"""
-            <div class="saas-card" style="padding:1rem 1.25rem;">
+            <div class="saas-card">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
                     <div>
                         <strong>{html.escape(match["title"])}</strong>
@@ -760,7 +823,7 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
                         {cat_badge} {sim_badge}
                     </div>
                 </div>
-                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:#334155; line-height:1.55;">
+                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:var(--text-secondary); line-height:1.55;">
                     {html.escape(match["excerpt"])}
                 </p>
             </div>
@@ -773,7 +836,7 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         )
         render_html(
             f"""
-            <div class="saas-card" style="padding:0.95rem 1.2rem; border-color:#A7F3D0; background:#F0FDF4;">
+            <div class="saas-card saas-card--compact saas-card--green">
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                     <span class="pill pill-green">Grounded Draft Response · Review Before Sending</span>
                     <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">{sources_html}</div>

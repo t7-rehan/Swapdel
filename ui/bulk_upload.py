@@ -3,6 +3,7 @@
 import html
 from typing import Any, Dict, List
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -10,10 +11,14 @@ from config.settings import BULK_DEFAULT_BATCH_SIZE, BULK_MAX_BATCH_SIZE
 from ui.components import (
     badge_html,
     get_ticket_service,
+    render_empty_state,
     render_html,
-    render_metric_strip,
+    render_kpi_grid,
     render_page_header,
+    render_panel_header,
     render_routing_strategy_selector,
+    render_section_header,
+    style_swapdel_chart,
 )
 
 SAMPLE_BULK_CSV = (
@@ -34,6 +39,45 @@ _JOB_STATUS_TONES = {
 }
 
 
+def _build_bulk_dist_chart(df: pd.DataFrame, dim_col: str, bar_color: str) -> alt.Chart:
+    """Build a compact horizontal distribution chart styled consistently with Overview."""
+    sorted_order = df.sort_values("Tickets", ascending=False)[dim_col].tolist()
+    chart = (
+        alt.Chart(df)
+        .mark_bar(height=16, cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color=bar_color)
+        .encode(
+            y=alt.Y(
+                f"{dim_col}:N",
+                sort=sorted_order,
+                title=None,
+                axis=alt.Axis(
+                    labelLimit=115,
+                    labelColor="#334155",
+                    labelFontSize=11,
+                    domain=False,
+                    ticks=False,
+                ),
+            ),
+            x=alt.X(
+                "Tickets:Q",
+                title=None,
+                axis=alt.Axis(
+                    tickMinStep=1,
+                    format="d",
+                    gridColor="#F1F5F9",
+                    domainColor="#E2E8F0",
+                    labelColor="#64748B",
+                ),
+            ),
+            tooltip=[
+                alt.Tooltip(f"{dim_col}:N"),
+                alt.Tooltip("Tickets:Q", format="d"),
+            ],
+        )
+    )
+    return style_swapdel_chart(chart, height=165, right_pad=10)
+
+
 def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, Any]) -> None:
     """Render live progress, controls, distributions, and downloadable CSV for one bulk job."""
     job_id = job["job_id"]
@@ -48,18 +92,18 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
     frac = min(1.0, done_rows / max(1, total))
 
     err_line = (
-        f'<div class="saas-meta" style="color:#B42318;margin-top:6px;">'
+        f'<div class="saas-meta" style="color:var(--danger-fg);margin-top:0.35rem;">'
         f'{html.escape(str(job["error_message"]))}</div>'
         if job.get("error_message")
         else ""
     )
     render_html(
         f"""
-        <div class="saas-card" style="padding:14px 16px;margin:8px 0 12px 0;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div class="saas-card saas-card--compact">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
                 <div>
                     <div class="saas-label">Background Job</div>
-                    <div style="font-weight:600;font-size:15px;">{html.escape(job_id)} &middot; {html.escape(job['filename'])}</div>
+                    <div class="saas-value">{html.escape(job_id)} &middot; {html.escape(job['filename'])}</div>
                     <div class="saas-meta">Batch size: {int(job['batch_size'])} &middot; Retry runs: {int(job.get('retry_count', 0))} &middot; Created: {html.escape(str(job.get('created_at') or '-'))}</div>
                     {err_line}
                 </div>
@@ -77,27 +121,31 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
         ),
     )
 
-    render_metric_strip(
+    render_kpi_grid(
         [
             {
                 "label": "Total Rows",
                 "value": str(total),
                 "meta": f"{remaining} remaining in queue",
+                "tone_cls": "is-accent",
             },
             {
                 "label": "Processed OK",
                 "value": str(processed),
                 "meta": f"{skipped} duplicate(s) skipped",
+                "tone_cls": "is-ok" if processed > 0 else "",
             },
             {
                 "label": "Failed Rows",
                 "value": str(failed),
                 "meta": "Isolated per row",
+                "tone_cls": "is-danger" if failed > 0 else "is-ok",
             },
             {
                 "label": "Avg Inference",
                 "value": f"{float(job.get('avg_inference_ms') or 0.0):.1f} ms",
-                "meta": f"Status: {status}",
+                "meta": f"State: {status}",
+                "tone_cls": "is-accent",
             },
         ]
     )
@@ -110,12 +158,13 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
     )
     can_cancel = status in ("Queued", "Running")
 
-    b1, b2, b3, b4 = st.columns([1.1, 1.25, 1.0, 1.35])
+    b1, b2, b3, b4 = st.columns([1.05, 1.25, 1.0, 1.35], vertical_alignment="center")
     with b1:
         if st.button(
             "Cancel Job",
             disabled=not can_cancel,
             key=f"bulk_cancel_{job_id}",
+            width="stretch",
         ):
             service.cancel_bulk_job(job_id)
             st.rerun()
@@ -124,6 +173,7 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
             "Retry Failed Rows",
             disabled=not retryable,
             key=f"bulk_retry_{job_id}",
+            width="stretch",
         ):
             try:
                 service.retry_bulk_job_failed_rows(job_id)
@@ -131,7 +181,7 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
             except Exception as exc:
                 st.error(f"Could not retry failed rows: {exc}")
     with b3:
-        if st.button("Refresh Status", key=f"bulk_refresh_{job_id}"):
+        if st.button("Refresh Status", key=f"bulk_refresh_{job_id}", width="stretch"):
             st.rerun()
     with b4:
         processed_records = details["processed_records"]
@@ -143,47 +193,51 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
             type="primary",
             disabled=len(processed_records) == 0,
             key=f"bulk_export_{job_id}",
+            width="stretch",
         )
 
     processed_records = details["processed_records"]
     if processed_records:
-        st.markdown('<div class="section-kicker">Distributions</div>', unsafe_allow_html=True)
-        d1, d2, d3 = st.columns(3)
+        render_section_header(
+            "Distributions",
+            f"Aggregated across {len(processed_records)} processed rows",
+        )
+        d1, d2, d3 = st.columns(3, gap="medium")
         with d1:
             with st.container(border=True):
-                st.markdown("**Category Distribution**")
+                render_panel_header("Categories", "Predicted issue breakdown")
                 cat_df = pd.DataFrame(
                     [{"Category": k, "Tickets": v} for k, v in details["category_distribution"].items()]
                 )
-                st.bar_chart(cat_df.set_index("Category"))
-                st.dataframe(cat_df, width="stretch", hide_index=True)
+                st.altair_chart(_build_bulk_dist_chart(cat_df, "Category", "#2563EB"), width="stretch", theme=None)
+                st.dataframe(cat_df, width="stretch", hide_index=True, height=150)
         with d2:
             with st.container(border=True):
-                st.markdown("**Department Distribution**")
+                render_panel_header("Departments", "Final routed queues")
                 dept_df = pd.DataFrame(
                     [{"Department": k, "Tickets": v} for k, v in details["department_distribution"].items()]
                 )
-                st.bar_chart(dept_df.set_index("Department"))
-                st.dataframe(dept_df, width="stretch", hide_index=True)
+                st.altair_chart(_build_bulk_dist_chart(dept_df, "Department", "#0F172A"), width="stretch", theme=None)
+                st.dataframe(dept_df, width="stretch", hide_index=True, height=150)
         with d3:
             with st.container(border=True):
-                st.markdown("**Sentiment Distribution**")
+                render_panel_header("Sentiment", "Polarity distribution")
                 sent_df = pd.DataFrame(
                     [{"Sentiment": k, "Tickets": v} for k, v in details["sentiment_distribution"].items()]
                 )
-                st.bar_chart(sent_df.set_index("Sentiment"))
-                st.dataframe(sent_df, width="stretch", hide_index=True)
+                st.altair_chart(_build_bulk_dist_chart(sent_df, "Sentiment", "#059669"), width="stretch", theme=None)
+                st.dataframe(sent_df, width="stretch", hide_index=True, height=150)
 
-        st.markdown('<div class="section-kicker">Processed Tickets</div>', unsafe_allow_html=True)
+        render_section_header("Processed Tickets", f"{len(processed_records)} rows saved")
         st.dataframe(pd.DataFrame(processed_records), width="stretch", hide_index=True)
 
     if failed_records:
-        st.markdown('<div class="section-kicker">Failed Records (Retryable)</div>', unsafe_allow_html=True)
+        render_section_header("Failed Records (Retryable)", f"{len(failed_records)} row(s) failed")
         st.dataframe(pd.DataFrame(failed_records), width="stretch", hide_index=True)
 
     skipped_records = details["skipped_records"]
     if skipped_records:
-        st.markdown('<div class="section-kicker">Skipped Duplicate Retries</div>', unsafe_allow_html=True)
+        render_section_header("Skipped Duplicate Retries", f"{len(skipped_records)} duplicate row(s)")
         st.dataframe(pd.DataFrame(skipped_records), width="stretch", hide_index=True)
 
     if cancelled_records:
@@ -214,10 +268,10 @@ def render() -> None:
         eyebrow="Batch Ticket Processing",
     )
 
-    col_up, col_cfg = st.columns([1.6, 1])
+    col_up, col_cfg = st.columns([1.5, 1], gap="medium")
     with col_up:
         with st.container(border=True):
-            st.markdown("**1. Upload Support CSV**")
+            render_panel_header("1. Upload Support CSV", "Requires customer_message; optional reference & timestamp columns")
             uploaded = st.file_uploader(
                 "Choose a CSV file (`customer_message` required; `customer_reference`, `ticket_reference`, `created_at` optional)",
                 type=["csv"],
@@ -229,11 +283,12 @@ def render() -> None:
                 file_name="swapdel_bulk_template.csv",
                 mime="text/csv",
                 key="bulk_sample_dl",
+                width="stretch",
             )
 
     with col_cfg:
         with st.container(border=True):
-            st.markdown("**2. Batch Settings**")
+            render_panel_header("2. Batch Settings", "Configure transaction size, translation & routing strategy")
             batch_size = int(
                 st.number_input(
                     "Batch Size (rows per DB transaction)",
@@ -283,8 +338,8 @@ def render() -> None:
             ) or "None detected"
             render_html(
                 f"""
-                <div class="saas-card" style="padding:0.9rem 1.15rem;">
-                    <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;">
+                <div class="saas-card saas-card--compact">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
                         <div>
                             <strong>{html.escape(spec.filename)}</strong>
                             <span class="saas-meta" style="margin-left:0.6rem;">
@@ -327,7 +382,10 @@ def render() -> None:
 
     jobs: List[Dict[str, Any]] = service.list_bulk_jobs(limit=25)
     if jobs:
-        st.markdown('<div class="section-kicker">Background Job Monitor</div>', unsafe_allow_html=True)
+        render_section_header(
+            "Background Job Monitor",
+            "Live job status, KPIs, distributions, and CSV exports",
+        )
         job_ids = [j["job_id"] for j in jobs]
         job_map = {j["job_id"]: j for j in jobs}
         preferred = st.session_state.get("active_bulk_job_id")
@@ -351,7 +409,7 @@ def render() -> None:
             else:
                 _render_job_summary_block(service, selected_details["job"], selected_details)
 
-        st.markdown('<div class="section-kicker">Background Job History</div>', unsafe_allow_html=True)
+        render_section_header("Background Job History", f"Latest {len(jobs)} jobs")
         hist_df = pd.DataFrame(jobs)[
             [
                 "job_id",
@@ -385,11 +443,7 @@ def render() -> None:
         )
         st.dataframe(hist_df, width="stretch", hide_index=True)
     elif uploaded is None:
-        render_html(
-            """
-            <div class="empty-state">
-                <h4>No background bulk jobs yet</h4>
-                <p>Upload a <code>.csv</code> file (or download the sample template above) to queue a non-blocking ticket routing job.</p>
-            </div>
-            """
+        render_empty_state(
+            "No background bulk jobs yet",
+            "Upload a .csv file (or download the sample template above) to queue a non-blocking ticket routing job.",
         )

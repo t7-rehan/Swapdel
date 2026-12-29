@@ -19,10 +19,13 @@ from ui.components import (
     get_ticket_service,
     priority_tone,
     render_audit_timeline_panel,
+    render_empty_state,
     render_explainability_panel,
     render_html,
     render_kb_solutions_panel,
     render_page_header,
+    render_panel_header,
+    render_section_header,
     render_similar_tickets_panel,
     sentiment_tone,
     sla_tone,
@@ -47,6 +50,15 @@ def _outcome_tone(outcome: str) -> str:
     return {"ACCEPTED": "green", "CORRECTED": "blue", "PENDING": "gray"}.get(outcome, "gray")
 
 
+def _select_queue_view(view_name: str) -> None:
+    st.session_state["queue_view"] = view_name
+    st.session_state["queue_page_num"] = 1
+
+
+def _set_queue_page(page_num: int) -> None:
+    st.session_state["queue_page_num"] = max(1, page_num)
+
+
 def render() -> None:
     """Render the Ticket Queue and Human Review interface."""
     service = get_ticket_service()
@@ -64,16 +76,24 @@ def render() -> None:
     if active_view not in QUEUE_VIEWS:
         active_view = "All Tickets"
 
-    view_cols = st.columns(len(QUEUE_VIEWS))
+    view_cols = st.columns([1.0, 1.65, 1.15, 0.95, 1.05, 0.95], vertical_alignment="center")
     for col, view_name in zip(view_cols, QUEUE_VIEWS):
         btn_type = "primary" if view_name == active_view else "secondary"
-        if col.button(view_name, key=f"qview_{view_name}", type=btn_type, width="stretch"):
-            st.session_state["queue_view"] = view_name
-            st.rerun()
+        col.button(
+            view_name,
+            key=f"qview_{view_name}",
+            type=btn_type,
+            on_click=_select_queue_view,
+            args=(view_name,),
+            width="stretch",
+        )
 
-    st.write("")
     with st.container(border=True):
-        f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1])
+        render_panel_header(
+            "Queue Filters",
+            "Filter persisted tickets by text, predicted/final category, department, priority, or workflow status",
+        )
+        f1, f2, f3, f4, f5 = st.columns([2, 1, 1, 1, 1], vertical_alignment="bottom")
         search_q = f1.text_input("Search", placeholder="Search message or ticket ID...")
         cat_filter = f2.selectbox("Category", ["All"] + ALL_CATEGORIES)
         dept_filter = f3.selectbox("Department", ["All"] + sorted(set(DEPARTMENT_MAP.values())))
@@ -175,34 +195,32 @@ def render() -> None:
 
     start_idx = offset + 1 if total_matches > 0 else 0
     end_idx = min(offset + len(tickets), total_matches)
-    pg_col2.caption(
-        f"Showing {start_idx}–{end_idx} of {total_matches} ticket(s) · Page {current_page} / {total_pages}"
+    render_section_header(
+        "Queue Records",
+        f"Showing {start_idx}–{end_idx} of {total_matches} ticket(s) · Page {current_page} / {total_pages}",
     )
-    if pg_col3.button(
+    pg_col2.caption(f"View: **{active_view}**")
+    pg_col3.button(
         "← Prev",
         key="queue_prev_page",
         disabled=(current_page <= 1),
+        on_click=_set_queue_page,
+        args=(current_page - 1,),
         width="stretch",
-    ):
-        st.session_state["queue_page_num"] = current_page - 1
-        st.rerun()
-    if pg_col4.button(
+    )
+    pg_col4.button(
         "Next →",
         key="queue_next_page",
         disabled=(current_page >= total_pages),
+        on_click=_set_queue_page,
+        args=(current_page + 1,),
         width="stretch",
-    ):
-        st.session_state["queue_page_num"] = current_page + 1
-        st.rerun()
+    )
 
     if not tickets:
-        render_html(
-            f"""
-            <div class="empty-state">
-                <h4>No tickets in "{html.escape(active_view)}"</h4>
-                <p>Analyze a message on <strong>Overview</strong> or <strong>New Ticket</strong>, or switch queue views/filters above.</p>
-            </div>
-            """
+        render_empty_state(
+            f'No tickets in "{active_view}"',
+            "Analyze a message on Overview or New Ticket, or switch queue views/filters above.",
         )
         return
 
@@ -260,12 +278,18 @@ def render() -> None:
             "Status": st.column_config.TextColumn(width="small"),
             "Customer Message": st.column_config.TextColumn(width="large"),
             "Priority": st.column_config.TextColumn(width="small"),
+            "SLA": st.column_config.TextColumn(width="small"),
+            "Outcome": st.column_config.TextColumn(width="small"),
         },
     )
 
-    st.markdown('<div class="section-kicker">Human Review & Feedback</div>', unsafe_allow_html=True)
+    render_section_header(
+        "Human Review & Feedback",
+        "Inspect original immutable AI predictions and apply overrides or SLA escalations",
+    )
     ticket_ids = [t["id"] for t in tickets]
-    selected_id = st.selectbox(
+    sel_col, _ = st.columns([1.4, 2.6])
+    selected_id = sel_col.selectbox(
         "Select Ticket to Review",
         ticket_ids,
         format_func=lambda tid: f"Ticket #{tid}",
@@ -312,7 +336,7 @@ def render() -> None:
         signals_str = ", ".join(urgency_signals) if urgency_signals else "None triggered"
         evidence_str = ", ".join(f'"{e}"' for e in urgency_evidence) if urgency_evidence else "None (sentiment excluded)"
         trans_html = (
-            f'<div class="saas-meta" style="margin:0.45rem 0 0.75rem 0; padding:0.55rem 0.7rem; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px;">'
+            f'<div class="saas-meta ui-subcard">'
             f'<strong>English Translation (Agent Aid · {html.escape(trans_model)}):</strong> {html.escape(trans_msg)}</div>'
             if trans_msg
             else ""
@@ -332,7 +356,7 @@ def render() -> None:
                         {badge_html(outcome, _outcome_tone(outcome))}
                     </div>
                 </div>
-                <p style="margin:0.7rem 0 0.65rem 0; line-height:1.58; color:#0F172A;">{safe_message}</p>
+                <p style="margin:0.7rem 0 0.65rem 0; line-height:1.58; color:var(--text-primary);">{safe_message}</p>
                 {trans_html}
                 <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-bottom:0.85rem;">
                     {badge_html(ticket['assigned_department'], 'blue')}
@@ -344,7 +368,7 @@ def render() -> None:
                 <div class="saas-meta"><strong>Urgency Evidence &amp; Basis:</strong> {html.escape(signals_str)} · Evidence: {html.escape(evidence_str)} · {html.escape(priority_basis)} ({html.escape(priority_conf_note)})</div>
                 <div class="saas-meta"><strong>SLA Target &amp; Deadline:</strong> {ticket_sla['target_hours']:g}h demo target · Deadline <code>{html.escape(ticket_sla['response_deadline'])} UTC</code> · {html.escape(ticket_sla['time_remaining_label'])} · Awaiting Response: {'Yes' if ticket_sla['awaiting_response'] else 'No'}</div>
                 <div class="saas-meta"><strong>Human Review Reason:</strong> {safe_review_reason}</div>
-                <hr style="border:none; border-top:1px solid #E2E8F0; margin:0.75rem 0;" />
+                <hr class="saas-divider" />
                 <div class="saas-meta"><strong>Final Category:</strong> {html.escape(final_cat)} &middot; <strong>Final Dept:</strong> {html.escape(ticket['assigned_department'])} &middot; <strong>Final Priority:</strong> {html.escape(ticket['suggested_priority'])}</div>
                 <div class="saas-meta"><strong>Reviewer Notes:</strong> {safe_notes}</div>
                 <div class="saas-meta"><strong>Reviewed At:</strong> {html.escape(str(reviewed_at_val)) if reviewed_at_val else 'Not reviewed yet'}</div>
@@ -360,7 +384,10 @@ def render() -> None:
 
     with right:
         with st.container(border=True):
-            st.markdown("**Review & Override Controls**")
+            render_panel_header(
+                "Review & Override Controls",
+                "Approve AI classification or record corrected team, priority, and status",
+            )
             dept_options = sorted(set(DEPARTMENT_MAP.values()))
             cat_options = ALL_CATEGORIES
 
@@ -492,8 +519,7 @@ def _render_ticket_insights_fragment(service, ticket_id: int) -> None:
     if not ticket:
         return
 
-    st.write("")
-    c_sim_ctrl1, c_sim_ctrl2 = st.columns([2, 1])
+    c_sim_ctrl1, c_sim_ctrl2 = st.columns([2, 1], vertical_alignment="bottom")
     q_threshold = c_sim_ctrl1.slider(
         "Similarity threshold for duplicate check",
         min_value=0.30,
@@ -571,4 +597,4 @@ def _render_ticket_insights_fragment(service, ticket_id: int) -> None:
             st.rerun(scope="fragment")
 
     audit_events = service.get_ticket_audit_trail(ticket["id"])
-    render_audit_timeline_panel(audit_events, ticket_id=ticket["id"], expanded=True)
+    render_audit_timeline_panel(audit_events, ticket_id=ticket["id"], expanded=False)
