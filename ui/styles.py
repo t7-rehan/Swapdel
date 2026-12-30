@@ -14,7 +14,7 @@ SWAPDEL_CSS = """
 
     --text-primary: #0F172A;
     --text-secondary: #475569;
-    --text-muted: #64748B;
+    --text-muted: #5B6779;
 
     --border-hairline: #E2E8F0;
     --border-strong: #CBD5E1;
@@ -369,6 +369,18 @@ code, pre, .mono {
     padding: 1.25rem 1.4rem;
     transition: border-color var(--dur-mid) var(--ease-out);
     margin-bottom: 0.9rem;
+    overflow-wrap: anywhere;
+}
+
+.saas-card code,
+.saas-meta code,
+.ui-subcard code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.saas-card > div > div {
+    min-width: 0;
 }
 
 .saas-card:hover {
@@ -468,12 +480,69 @@ a:hover .saas-card {
     font-variant-numeric: tabular-nums;
 }
 
+@media (max-width: 960px) {
+    .st-key-nav_strip [data-testid="stHorizontalBlock"] {
+        border-radius: var(--radius-lg);
+        padding: 0.35rem;
+        width: 100%;
+    }
+    .st-key-queue_view_bar [data-testid="stHorizontalBlock"] {
+        flex-wrap: wrap;
+        gap: 0.4rem !important;
+    }
+    .st-key-queue_view_bar [data-testid="stColumn"] {
+        flex: 1 1 150px !important;
+        min-width: 140px !important;
+    }
+}
+
 @media (max-width: 768px) {
+    .block-container {
+        padding-left: 1rem;
+        padding-right: 1rem;
+        padding-top: 0.85rem;
+        padding-bottom: 3rem;
+    }
     .metric-strip {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .metric-cell {
         border-bottom: 1px solid var(--border-hairline);
+    }
+    .metric-cell:nth-child(2n) {
+        border-right: none;
+    }
+    .metric-cell:nth-last-child(-n+2) {
+        border-bottom: none;
+    }
+    .pipeline-node {
+        min-width: 122px;
+    }
+}
+
+@media (max-width: 520px) {
+    .st-key-nav_strip div.stButton > button {
+        padding: 0.34rem 0.7rem !important;
+        font-size: 0.8rem !important;
+    }
+    .swapdel-hero {
+        padding: 1.15rem 0.25rem 1rem 0.25rem;
+    }
+    .st-key-overview_composer,
+    .st-key-ticket_composer {
+        padding: 0.95rem 1rem 0.9rem 1rem;
+    }
+    .metric-strip {
+        grid-template-columns: 1fr;
+    }
+    .metric-cell {
+        border-right: none;
+    }
+    .metric-cell:nth-last-child(-n+2) {
+        border-bottom: 1px solid var(--border-hairline);
+    }
+    .metric-cell:last-child {
+        border-bottom: none;
     }
 }
 
@@ -498,7 +567,8 @@ a:hover .saas-card {
 
 .pipeline-node.is-active {
     border-color: var(--accent-border);
-    background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFF 100%);
+    border-top: 2px solid var(--accent);
+    background: var(--bg-surface);
 }
 
 .pipeline-node-idx {
@@ -527,7 +597,7 @@ a:hover .saas-card {
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--border-strong);
+    color: var(--text-muted);
     font-size: 0.95rem;
     font-weight: 600;
     flex: 0 0 auto;
@@ -1014,6 +1084,7 @@ div[data-testid="stTabs"] button[data-testid="stTab"][aria-selected="true"] {
     div[data-testid="stFormSubmitButton"] > button,
     .saas-card,
     .ov-kpi-card,
+    .ui-kpi-card,
     .pipeline-node,
     .st-key-overview_composer,
     .st-key-ticket_composer,

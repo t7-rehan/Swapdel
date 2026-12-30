@@ -379,22 +379,24 @@ def _render_overview_triage_fragment(service) -> None:
 
         st.markdown('<div class="composer-divider"></div>', unsafe_allow_html=True)
 
-        left_act, right_clear, right_submit = st.columns(
-            [3.3, 0.85, 1.45], vertical_alignment="center"
+        with st.container(key="sample_chips"):
+            chip_cols = st.columns(len(SAMPLE_MESSAGES))
+            for idx, (col, (chip_label, sample_text)) in enumerate(
+                zip(chip_cols, SAMPLE_MESSAGES)
+            ):
+                col.button(
+                    chip_label,
+                    key=f"ov_sample_{idx}",
+                    on_click=_set_overview_sample,
+                    args=(sample_text,),
+                    width="stretch",
+                )
+
+        act_hint, right_clear, right_submit = st.columns(
+            [3.2, 0.85, 1.45], vertical_alignment="center"
         )
-        with left_act:
-            with st.container(key="sample_chips"):
-                chip_cols = st.columns(len(SAMPLE_MESSAGES))
-                for idx, (col, (chip_label, sample_text)) in enumerate(
-                    zip(chip_cols, SAMPLE_MESSAGES)
-                ):
-                    col.button(
-                        chip_label,
-                        key=f"ov_sample_{idx}",
-                        on_click=_set_overview_sample,
-                        args=(sample_text,),
-                        width="stretch",
-                    )
+        with act_hint:
+            st.caption("Example pills prefill sample text for testing without saving until you click Analyze Ticket.")
 
         right_clear.button(
             "Clear",
@@ -424,7 +426,6 @@ def _render_overview_triage_fragment(service) -> None:
         with ov_opt3:
             routing_strategy = render_routing_strategy_selector(service, "overview")
         lang_override = None if lang_choice == "Auto-Detect" else lang_choice.split(" ")[0]
-        st.caption("Example pills prefill sample text for testing without saving until you click Analyze Ticket.")
 
     if analyze_clicked:
         try:

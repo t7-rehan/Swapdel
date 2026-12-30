@@ -76,17 +76,18 @@ def render() -> None:
     if active_view not in QUEUE_VIEWS:
         active_view = "All Tickets"
 
-    view_cols = st.columns([1.0, 1.65, 1.15, 0.95, 1.05, 0.95], vertical_alignment="center")
-    for col, view_name in zip(view_cols, QUEUE_VIEWS):
-        btn_type = "primary" if view_name == active_view else "secondary"
-        col.button(
-            view_name,
-            key=f"qview_{view_name}",
-            type=btn_type,
-            on_click=_select_queue_view,
-            args=(view_name,),
-            width="stretch",
-        )
+    with st.container(key="queue_view_bar"):
+        view_cols = st.columns([1.0, 1.65, 1.15, 0.95, 1.05, 0.95], vertical_alignment="center")
+        for col, view_name in zip(view_cols, QUEUE_VIEWS):
+            btn_type = "primary" if view_name == active_view else "secondary"
+            col.button(
+                view_name,
+                key=f"qview_{view_name}",
+                type=btn_type,
+                on_click=_select_queue_view,
+                args=(view_name,),
+                width="stretch",
+            )
 
     with st.container(border=True):
         render_panel_header(
@@ -123,6 +124,7 @@ def render() -> None:
         st.session_state["queue_filter_sig"] = filter_sig
         st.session_state["queue_page_num"] = 1
 
+    queue_head_slot = st.container()
     pg_col1, pg_col2, pg_col3, pg_col4 = st.columns([1.2, 2.2, 0.8, 0.8], vertical_alignment="bottom")
     page_size = pg_col1.selectbox(
         "Rows per page",
@@ -197,10 +199,11 @@ def render() -> None:
 
     start_idx = offset + 1 if total_matches > 0 else 0
     end_idx = min(offset + len(tickets), total_matches)
-    render_section_header(
-        "Queue Records",
-        f"Showing {start_idx}–{end_idx} of {total_matches} ticket(s) · Page {current_page} / {total_pages}",
-    )
+    with queue_head_slot:
+        render_section_header(
+            "Queue Records",
+            f"Showing {start_idx}–{end_idx} of {total_matches} ticket(s) · Page {current_page} / {total_pages}",
+        )
     pg_col2.caption(f"View: **{active_view}**")
     pg_col3.button(
         "← Prev",
