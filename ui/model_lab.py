@@ -1,6 +1,7 @@
 """Model Lab page: compare pretrained Hugging Face models on held-out support tickets."""
 
 import html
+from typing import Any, List, Tuple
 
 import altair as alt
 import pandas as pd
@@ -34,21 +35,24 @@ DATASETS = {
 }
 
 
-def _build_lab_grouped_chart(
-    summary_df: pd.DataFrame,
-    value_cols: list[str],
-    palette: list[str],
+@st.cache_data(max_entries=16, show_spinner=False)
+def _build_lab_grouped_chart_cached(
+    rows: Tuple[Tuple[Any, ...], ...],
+    value_cols: Tuple[str, ...],
+    palette: Tuple[str, ...],
     x_title: str,
     val_format: str,
 ) -> alt.Chart:
-    """Build a crisp light-mode grouped horizontal bar chart for Model Lab metrics."""
-    melted = summary_df[["Model"] + value_cols].melt(
+    """Build and cache light-mode grouped horizontal bar chart for Model Lab metrics."""
+    cols_list = list(value_cols)
+    df_in = pd.DataFrame(rows, columns=["Model"] + cols_list)
+    melted = df_in.melt(
         id_vars=["Model"],
-        value_vars=value_cols,
+        value_vars=cols_list,
         var_name="Metric",
         value_name="Value",
     )
-    model_order = summary_df["Model"].tolist()
+    model_order = df_in["Model"].tolist()
     chart = (
         alt.Chart(melted)
         .mark_bar(height=12, cornerRadiusTopRight=3, cornerRadiusBottomRight=3)
@@ -59,7 +63,7 @@ def _build_lab_grouped_chart(
                 title=None,
                 axis=alt.Axis(labelLimit=130, labelColor="#334155", labelFontSize=11, domain=False, ticks=False),
             ),
-            yOffset=alt.YOffset("Metric:N", sort=value_cols),
+            yOffset=alt.YOffset("Metric:N", sort=cols_list),
             x=alt.X(
                 "Value:Q",
                 title=x_title,
@@ -67,7 +71,7 @@ def _build_lab_grouped_chart(
             ),
             color=alt.Color(
                 "Metric:N",
-                scale=alt.Scale(domain=value_cols, range=palette),
+                scale=alt.Scale(domain=cols_list, range=list(palette)),
                 legend=alt.Legend(
                     orient="bottom",
                     direction="horizontal",
@@ -85,6 +89,23 @@ def _build_lab_grouped_chart(
         )
     )
     return style_swapdel_chart(chart, height=220, right_pad=16)
+
+
+def _build_lab_grouped_chart(
+    summary_df: pd.DataFrame,
+    value_cols: List[str],
+    palette: List[str],
+    x_title: str,
+    val_format: str,
+) -> alt.Chart:
+    rows = tuple(summary_df[["Model"] + value_cols].itertuples(index=False, name=None))
+    return _build_lab_grouped_chart_cached(
+        rows,
+        tuple(value_cols),
+        tuple(palette),
+        x_title,
+        val_format,
+    )
 
 
 def render() -> None:
@@ -223,20 +244,27 @@ def render() -> None:
                 st.session_state["active_page"] = "Model Registry"
                 st.rerun()
 
-    # --- Preview Held-Out Evaluation Dataset ---
-    with st.expander(f"Inspect {dataset_name} ({len(dataset)} labeled samples)"):
-        ds_df = pd.DataFrame(dataset)[
-            ["id", "expected_category", "expected_sentiment", "traits", "text"]
-        ].rename(
-            columns={
-                "id": "ID",
-                "expected_category": "Expected Category",
-                "expected_sentiment": "Expected Sentiment",
-                "traits": "Traits",
-                "text": "Customer Message",
-            }
-        )
-        st.dataframe(ds_df, width="stretch", hide_index=True)
+    # --- Preview Held-Out Evaluation Dataset (lazy DataFrame build when expanded) ---
+    ds_exp = st.expander(
+        f"Inspect {dataset_name} ({len(dataset)} labeled samples)",
+        expanded=False,
+        key="lab_inspect_dataset_exp",
+        on_change="rerun",
+    )
+    if ds_exp.open:
+        with ds_exp:
+            ds_df = pd.DataFrame(dataset)[
+                ["id", "expected_category", "expected_sentiment", "traits", "text"]
+            ].rename(
+                columns={
+                    "id": "ID",
+                    "expected_category": "Expected Category",
+                    "expected_sentiment": "Expected Sentiment",
+                    "traits": "Traits",
+                    "text": "Customer Message",
+                }
+            )
+            st.dataframe(ds_df, width="stretch", hide_index=True)
 
     # --- Run Comparison CTA ---
     run_disabled = len(selected_keys) < 2
@@ -333,14 +361,14 @@ def render() -> None:
         c_exp1, c_exp2, _ = st.columns([1.3, 1.4, 3.3])
         c_exp1.download_button(
             "Export Summary CSV",
-            data=summary_df.to_csv(index=False).encode("utf-8"),
+            data=lambda: summary_df.to_csv(index=False).encode("utf-8"),
             file_name="swapdel_model_lab_summary.csv",
             mime="text/csv",
             width="stretch",
         )
         c_exp2.download_button(
             "Export Predictions CSV",
-            data=predictions_df.to_csv(index=False).encode("utf-8"),
+            data=lambda: predictions_df.to_csv(index=False).encode("utf-8"),
             file_name="swapdel_model_lab_predictions.csv",
             mime="text/csv",
             width="stretch",
@@ -409,25 +437,32 @@ def render() -> None:
                         cls_df = pd.DataFrame(res.per_class).T.round(3)
                         st.dataframe(cls_df, width="stretch")
 
-        with st.expander("Inspect Side-by-Side Predictions"):
-            st.dataframe(
-                predictions_df[
-                    ["id", "display_name", "expected", "predicted", "score", "latency_ms", "correct", "text"]
-                ].rename(
-                    columns={
-                        "id": "Sample ID",
-                        "display_name": "Model",
-                        "expected": "Expected",
-                        "predicted": "Predicted",
-                        "score": "Model Score",
-                        "latency_ms": "Latency (ms)",
-                        "correct": "Match",
-                        "text": "Customer Message",
-                    }
-                ),
-                width="stretch",
-                hide_index=True,
-            )
+        pred_exp = st.expander(
+            "Inspect Side-by-Side Predictions",
+            expanded=False,
+            key="lab_inspect_preds_exp",
+            on_change="rerun",
+        )
+        if pred_exp.open:
+            with pred_exp:
+                st.dataframe(
+                    predictions_df[
+                        ["id", "display_name", "expected", "predicted", "score", "latency_ms", "correct", "text"]
+                    ].rename(
+                        columns={
+                            "id": "Sample ID",
+                            "display_name": "Model",
+                            "expected": "Expected",
+                            "predicted": "Predicted",
+                            "score": "Model Score",
+                            "latency_ms": "Latency (ms)",
+                            "correct": "Match",
+                            "text": "Customer Message",
+                        }
+                    ),
+                    width="stretch",
+                    hide_index=True,
+                )
 
     # --- Section 3: Configuration Comparison & Automated Regression Gate ---
     render_section_header(
@@ -547,7 +582,7 @@ def render() -> None:
         rc1, rc2 = st.columns(2)
         rc1.download_button(
             "Download Evaluation Report (.md)",
-            data=last_reg.report_markdown.encode("utf-8"),
+            data=lambda: last_reg.report_markdown.encode("utf-8"),
             file_name=f"swapdel_regression_report_{last_reg.report_id or 'latest'}.md",
             mime="text/markdown",
             width="stretch",
@@ -570,33 +605,40 @@ def render() -> None:
 
     past_reports = service.list_regression_reports(limit=10)
     if past_reports:
-        with st.expander(f"Stored Regression Reports ({len(past_reports)})"):
-            rp_df = pd.DataFrame(past_reports)[
-                [
-                    "id",
-                    "task",
-                    "dataset_name",
-                    "baseline_model_id",
-                    "candidate_model_id",
-                    "accuracy_delta",
-                    "macro_f1_delta",
-                    "latency_delta_ms",
-                    "verdict",
-                    "created_at",
-                ]
-            ].rename(
-                columns={
-                    "id": "Report ID",
-                    "task": "Task",
-                    "dataset_name": "Dataset",
-                    "baseline_model_id": "Baseline Model",
-                    "candidate_model_id": "Candidate Model",
-                    "accuracy_delta": "Acc Delta",
-                    "macro_f1_delta": "F1 Delta",
-                    "latency_delta_ms": "Lat Delta (ms)",
-                    "verdict": "Verdict",
-                    "created_at": "Created",
-                }
-            )
-            st.dataframe(rp_df, width="stretch", hide_index=True)
+        rep_exp = st.expander(
+            f"Stored Regression Reports ({len(past_reports)})",
+            expanded=False,
+            key="lab_past_reports_exp",
+            on_change="rerun",
+        )
+        if rep_exp.open:
+            with rep_exp:
+                rp_df = pd.DataFrame(past_reports)[
+                    [
+                        "id",
+                        "task",
+                        "dataset_name",
+                        "baseline_model_id",
+                        "candidate_model_id",
+                        "accuracy_delta",
+                        "macro_f1_delta",
+                        "latency_delta_ms",
+                        "verdict",
+                        "created_at",
+                    ]
+                ].rename(
+                    columns={
+                        "id": "Report ID",
+                        "task": "Task",
+                        "dataset_name": "Dataset",
+                        "baseline_model_id": "Baseline Model",
+                        "candidate_model_id": "Candidate Model",
+                        "accuracy_delta": "Acc Delta",
+                        "macro_f1_delta": "F1 Delta",
+                        "latency_delta_ms": "Lat Delta (ms)",
+                        "verdict": "Verdict",
+                        "created_at": "Created",
+                    }
+                )
+                st.dataframe(rp_df, width="stretch", hide_index=True)
 

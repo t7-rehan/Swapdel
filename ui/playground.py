@@ -130,8 +130,15 @@ def _render_single_run_output(run: Dict[str, Any], title_prefix: str = "") -> No
             st.markdown("**Translated Text**")
             st.write(run.get("translated_text", ""))
 
-    with st.expander("Raw Model Output JSON", expanded=False):
-        st.json(run.get("raw_output"))
+    raw_exp = st.expander(
+        "Raw Model Output JSON",
+        expanded=False,
+        key=f"pg_raw_json_exp_{run.get('model_key', 'run')}_{title_prefix.strip() or 'single'}",
+        on_change="rerun",
+    )
+    if raw_exp.open:
+        with raw_exp:
+            st.json(run.get("raw_output"))
 
 
 def _render_task_parameter_controls(task: str, key_prefix: str) -> Dict[str, Any]:
@@ -485,7 +492,7 @@ def render() -> None:
 
     h3.download_button(
         "Export CSV",
-        data=experiments_to_csv_bytes(history),
+        data=lambda: experiments_to_csv_bytes(history),
         file_name="swapdel_playground_experiments.csv",
         mime="text/csv",
         key="pg_export_csv",
@@ -493,7 +500,7 @@ def render() -> None:
     )
     h4.download_button(
         "Export JSON",
-        data=experiments_to_json_bytes(history),
+        data=lambda: experiments_to_json_bytes(history),
         file_name="swapdel_playground_experiments.json",
         mime="application/json",
         key="pg_export_json",

@@ -294,24 +294,31 @@ def render_pipeline_flow(analysis: Optional[TicketAnalysisResult] = None) -> Non
     render_html(f'<div class="pipeline-track">{"".join(parts)}</div>')
 
     if analysis:
-        with st.expander("Pipeline execution trace & timing details"):
-            trans_line = (
-                f"\n- **Translation (`{analysis.translation_model_id}`):** `{analysis.translation_inference_ms:.1f} ms` (optional English aid; original text preserved)"
-                if analysis.translation_model_id
-                else ""
-            )
-            st.markdown(
-                f"- **Language Detected:** `{analysis.language_name} ({analysis.detected_language})` — {analysis.language_note}\n"
-                f"- **Classifier (`{analysis.classifier_model_id}`):** "
-                f"`{analysis.predicted_category}` (model score `{analysis.category_model_score:.3f}`) "
-                f"· Init `{analysis.classifier_load_ms:.1f} ms` · Inference `{analysis.classifier_inference_ms:.1f} ms`\n"
-                f"- **Sentiment Model (`{analysis.sentiment_model_id}`):** "
-                f"`{analysis.predicted_sentiment}` (model score `{analysis.sentiment_model_score:.3f}`) "
-                f"· Init `{analysis.sentiment_load_ms:.1f} ms` · Inference `{analysis.sentiment_inference_ms:.1f} ms`"
-                f"{trans_line}\n"
-                f"- **Business Rules:** Priority `{analysis.suggested_priority}` ({analysis.priority_reason}) · "
-                f"Review `{analysis.human_review_status}` ({analysis.review_reason})"
-            )
+        trace_exp = st.expander(
+            "Pipeline execution trace & timing details",
+            expanded=False,
+            key="pipeline_trace_exp",
+            on_change="rerun",
+        )
+        if trace_exp.open:
+            with trace_exp:
+                trans_line = (
+                    f"\n- **Translation (`{analysis.translation_model_id}`):** `{analysis.translation_inference_ms:.1f} ms` (optional English aid; original text preserved)"
+                    if analysis.translation_model_id
+                    else ""
+                )
+                st.markdown(
+                    f"- **Language Detected:** `{analysis.language_name} ({analysis.detected_language})` — {analysis.language_note}\n"
+                    f"- **Classifier (`{analysis.classifier_model_id}`):** "
+                    f"`{analysis.predicted_category}` (model score `{analysis.category_model_score:.3f}`) "
+                    f"· Init `{analysis.classifier_load_ms:.1f} ms` · Inference `{analysis.classifier_inference_ms:.1f} ms`\n"
+                    f"- **Sentiment Model (`{analysis.sentiment_model_id}`):** "
+                    f"`{analysis.predicted_sentiment}` (model score `{analysis.sentiment_model_score:.3f}`) "
+                    f"· Init `{analysis.sentiment_load_ms:.1f} ms` · Inference `{analysis.sentiment_inference_ms:.1f} ms`"
+                    f"{trans_line}\n"
+                    f"- **Business Rules:** Priority `{analysis.suggested_priority}` ({analysis.priority_reason}) · "
+                    f"Review `{analysis.human_review_status}` ({analysis.review_reason})"
+                )
 
 
 def render_analysis_result(
@@ -459,6 +466,7 @@ def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
         "Dynamic Model Routing Summary",
         "Selected models, strategy rationale, latency, and fallback events",
     )
+    cards: List[str] = []
     for dec in rows:
         task_lbl = str(dec.get("task") or "task")
         strat = str(dec.get("routing_strategy") or "Balanced")
@@ -481,29 +489,22 @@ def render_routing_decision_panel(routing_decisions: Dict[str, Any]) -> None:
                 f"{e.get('from_model_id')} -> {e.get('error')}" for e in fb_events
             )
             fb_line = (
-                f'<div class="saas-meta" style="color:#B45309;margin-top:0.35rem;">'
+                f'<div class="saas-meta" style="color:var(--warn-fg);margin-top:0.35rem;">'
                 f'<strong>Fallback Event:</strong> {html.escape(fb_msgs)} (preferred: <code>{html.escape(pref_id)}</code>)</div>'
             )
 
-        render_html(
-            f"""
-            <div class="saas-card saas-card--compact">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
-                    <div>
-                        <span class="saas-label">{html.escape(task_lbl.upper())}</span>
-                        <span style="font-weight:600;margin-left:0.4rem;"><code>{html.escape(sel_id)}</code></span>
-                    </div>
-                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
-                        {fb_badge}
-                        {badge_html(f"{lat_ms:.1f} ms", "gray")}
-                    </div>
-                </div>
-                <div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(reason)}</div>
-                <div class="saas-meta"><strong>Alternatives Evaluated:</strong> <code>{html.escape(alt_str)}</code></div>
-                {fb_line}
-            </div>
-            """
+        cards.append(
+            f'<div class="saas-card saas-card--compact">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">'
+            f'<div><span class="saas-label">{html.escape(task_lbl.upper())}</span>'
+            f'<span style="font-weight:600;margin-left:0.4rem;"><code>{html.escape(sel_id)}</code></span></div>'
+            f'<div style="display:flex;gap:0.35rem;flex-wrap:wrap;">{fb_badge}{badge_html(f"{lat_ms:.1f} ms", "gray")}</div>'
+            f'</div>'
+            f'<div class="saas-meta" style="margin-top:0.35rem;"><strong>Selection Reason:</strong> {html.escape(reason)}</div>'
+            f'<div class="saas-meta"><strong>Alternatives Evaluated:</strong> <code>{html.escape(alt_str)}</code></div>'
+            f'{fb_line}</div>'
         )
+    render_html("".join(cards))
 
 
 def _audit_event_tone(event_type: str) -> str:
@@ -633,12 +634,20 @@ def render_explainability_panel(
         )
 
     if all_spans:
-        with st.expander("Inspect all measured occlusion spans", expanded=False):
-            for sp in all_spans:
-                st.write(
+        spans_exp = st.expander(
+            "Inspect all measured occlusion spans",
+            expanded=False,
+            key=f"{key_prefix}_all_spans_exp",
+            on_change="rerun",
+        )
+        if spans_exp.open:
+            with spans_exp:
+                lines = [
                     f"- `{sp['text']}` -> impact **{sp['impact']}** "
                     f"(drop `{float(sp['score_drop']):+.4f}`, ablated score `{float(sp['ablated_score']):.4f}`)"
-                )
+                    for sp in all_spans
+                ]
+                st.markdown("\n".join(lines))
 
 
 def render_audit_timeline_panel(
@@ -646,15 +655,21 @@ def render_audit_timeline_panel(
     ticket_id: int,
     expanded: bool = False,
 ) -> None:
-    """Render chronological append-only AI and human actions in an expandable timeline."""
-    with st.expander(
+    """Render chronological append-only AI and human actions lazily inside a batched expander."""
+    exp = st.expander(
         f"Ticket #{ticket_id} Activity & Audit Timeline ({len(audit_events)} chronological events)",
         expanded=expanded,
-    ):
+        key=f"audit_exp_{ticket_id}",
+        on_change="rerun",
+    )
+    if not exp.open:
+        return
+    with exp:
         if not audit_events:
             st.caption("No historical audit events recorded yet for this ticket.")
             return
 
+        cards: List[str] = []
         for idx, ev in enumerate(audit_events, start=1):
             ev_type = str(ev.get("event_type") or "event")
             actor = str(ev.get("actor") or "system")
@@ -668,24 +683,22 @@ def render_audit_timeline_panel(
                     f'<div class="saas-meta" style="margin-top:0.3rem;">'
                     + (f'<strong>Previous:</strong> <code>{html.escape(prev_str)}</code> &rarr; ' if prev_str else "")
                     + (f'<strong>Recorded:</strong> <code>{html.escape(new_str)}</code>' if new_str else "")
-                    + '</div>'
+                    + "</div>"
                 )
-            render_html(
-                f"""
-                <div class="saas-card saas-card--compact">
-                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
-                        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
-                            <span class="saas-label">#{idx}</span>
-                            {badge_html(ev_type, _audit_event_tone(ev_type))}
-                            {badge_html(f"Actor: {actor}", "gray")}
-                        </div>
-                        <span class="saas-meta"><code>{html.escape(ts)} UTC</code></span>
-                    </div>
-                    <div style="margin-top:0.35rem;font-size:0.9rem;color:#0F172A;">{html.escape(summary)}</div>
-                    {diff_html}
-                </div>
-                """
+            cards.append(
+                f'<div class="saas-card saas-card--compact">'
+                f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">'
+                f'<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">'
+                f'<span class="saas-label">#{idx}</span>'
+                f'{badge_html(ev_type, _audit_event_tone(ev_type))}'
+                f'{badge_html(f"Actor: {actor}", "gray")}'
+                f'</div>'
+                f'<span class="saas-meta"><code>{html.escape(ts)} UTC</code></span>'
+                f'</div>'
+                f'<div style="margin-top:0.35rem;font-size:0.9rem;color:var(--text-primary);">{html.escape(summary)}</div>'
+                f'{diff_html}</div>'
             )
+        render_html("".join(cards))
 
 
 def render_similar_tickets_panel(
@@ -808,27 +821,20 @@ def render_kb_solutions_panel(kb_result: Any, key_prefix: str) -> None:
         )
         return
 
-    for match in matches:
-        cat_badge = badge_html(match["category"], "blue" if match.get("category_match") else "gray")
-        sim_badge = badge_html(f"Similarity {match['similarity_score']:.3f}", "blue")
-        render_html(
-            f"""
-            <div class="saas-card">
-                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">
-                    <div>
-                        <strong>{html.escape(match["title"])}</strong>
-                        <span class="saas-meta" style="margin-left:0.5rem;">Source: <code>{html.escape(match["source_filename"])}</code></span>
-                    </div>
-                    <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">
-                        {cat_badge} {sim_badge}
-                    </div>
-                </div>
-                <p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:var(--text-secondary); line-height:1.55;">
-                    {html.escape(match["excerpt"])}
-                </p>
-            </div>
-            """
-        )
+    cards = [
+        f'<div class="saas-card">'
+        f'<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.45rem;">'
+        f'<div><strong>{html.escape(match["title"])}</strong>'
+        f'<span class="saas-meta" style="margin-left:0.5rem;">Source: <code>{html.escape(match["source_filename"])}</code></span></div>'
+        f'<div style="display:flex; gap:0.35rem; flex-wrap:wrap;">'
+        f'{badge_html(match["category"], "blue" if match.get("category_match") else "gray")} '
+        f'{badge_html("Similarity {:.3f}".format(float(match["similarity_score"])), "blue")}</div>'
+        f'</div>'
+        f'<p style="margin:0.55rem 0 0 0; font-size:0.9rem; color:var(--text-secondary); line-height:1.55;">'
+        f'{html.escape(match["excerpt"])}</p></div>'
+        for match in matches
+    ]
+    render_html("".join(cards))
 
     if getattr(kb_result, "sufficient_info", False):
         sources_html = " ".join(

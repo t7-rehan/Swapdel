@@ -18,6 +18,126 @@ from ui.components import (
 )
 
 
+@st.fragment
+def _render_kb_library_fragment(service, docs: list, can_edit: bool, active_token: str | None) -> None:
+    """Fragment-isolated KB search, filter, preview, and lazy content viewer."""
+    kf1, kf2 = st.columns([2, 1], vertical_alignment="bottom")
+    kb_search = kf1.text_input(
+        "Search Knowledge Base",
+        placeholder="Filter by title or source filename...",
+        key="kb_doc_search",
+    )
+    kb_cat_filter = kf2.selectbox(
+        "Category",
+        ["All"] + ALL_CATEGORIES,
+        key="kb_doc_cat_filter",
+    )
+    filtered_docs = docs
+    if kb_search and kb_search.strip():
+        needle = kb_search.strip().lower()
+        filtered_docs = [
+            d
+            for d in filtered_docs
+            if needle in str(d.get("title", "")).lower()
+            or needle in str(d.get("source_filename", "")).lower()
+        ]
+    if kb_cat_filter != "All":
+        filtered_docs = [
+            d for d in filtered_docs if d.get("category") == kb_cat_filter
+        ]
+
+    if not filtered_docs:
+        render_empty_state(
+            "No matching documents",
+            "Adjust the Knowledge Base search query or category filter above.",
+            compact=True,
+        )
+        return
+
+    df = pd.DataFrame(filtered_docs)
+    table_df = df[
+        ["id", "title", "category", "source_filename", "file_type", "chunk_count", "model_version", "updated_at"]
+    ].rename(
+        columns={
+            "id": "ID",
+            "title": "Title",
+            "category": "Category",
+            "source_filename": "Source File",
+            "file_type": "Type",
+            "chunk_count": "Excerpts",
+            "model_version": "Emb Ver",
+            "updated_at": "Updated",
+        }
+    )
+    st.dataframe(
+        table_df,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "ID": st.column_config.NumberColumn(width="small"),
+            "Title": st.column_config.TextColumn(width="large"),
+            "Excerpts": st.column_config.NumberColumn(width="small"),
+        },
+    )
+
+    doc_map = {int(d["id"]): d for d in filtered_docs}
+    doc_ids = list(doc_map.keys())
+    doc_titles = {did: f"#{did} — {d['title']} ({d['source_filename']})" for did, d in doc_map.items()}
+    sel_c1, sel_c2 = st.columns([3.2, 1], vertical_alignment="bottom")
+    selected_doc_id = sel_c1.selectbox(
+        "Inspect or Delete Document",
+        doc_ids,
+        format_func=lambda did: doc_titles[did],
+        key="kb_inspect_select",
+    )
+
+    doc_meta = doc_map.get(int(selected_doc_id))
+    if sel_c2.button(
+        "Delete Document",
+        type="secondary",
+        disabled=(not can_edit or doc_meta is None),
+        width="stretch",
+        key=f"kb_del_{selected_doc_id}",
+    ):
+        service.delete_kb_document(
+            selected_doc_id, is_authorized=can_edit, auth_token=active_token
+        )
+        st.session_state["kb_flash"] = (
+            f"Deleted KB Document #{selected_doc_id} ('{doc_meta['title']}')."
+        )
+        st.rerun()
+
+    if doc_meta:
+        render_html(
+            f"""
+            <div class="saas-card saas-card--compact">
+                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
+                    <div>
+                        <span class="saas-label">Document #{int(doc_meta['id'])}</span>
+                        <div class="saas-value">{html.escape(doc_meta['title'])}</div>
+                        <div class="saas-meta">Source: <code>{html.escape(doc_meta['source_filename'])}</code></div>
+                    </div>
+                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                        {badge_html(doc_meta['category'], 'blue')}
+                        {badge_html(str(doc_meta.get('file_type') or 'txt').upper(), 'gray')}
+                        {badge_html(f"{int(doc_meta.get('chunk_count') or 0)} excerpts", 'gray')}
+                    </div>
+                </div>
+            </div>
+            """
+        )
+        content_exp = st.expander(
+            "View Document Content",
+            expanded=False,
+            key=f"kb_view_exp_{selected_doc_id}",
+            on_change="rerun",
+        )
+        if content_exp.open:
+            with content_exp:
+                full_doc = service.get_kb_document(selected_doc_id)
+                st.text(full_doc["raw_content"] if full_doc else "")
+
+
 def render() -> None:
     """Render the Knowledge Base management page."""
     service = get_ticket_service()
@@ -215,109 +335,4 @@ def render() -> None:
         )
         return
 
-    kf1, kf2 = st.columns([2, 1], vertical_alignment="bottom")
-    kb_search = kf1.text_input(
-        "Search Knowledge Base",
-        placeholder="Filter by title or source filename...",
-        key="kb_doc_search",
-    )
-    kb_cat_filter = kf2.selectbox(
-        "Category",
-        ["All"] + ALL_CATEGORIES,
-        key="kb_doc_cat_filter",
-    )
-    filtered_docs = docs
-    if kb_search and kb_search.strip():
-        needle = kb_search.strip().lower()
-        filtered_docs = [
-            d
-            for d in filtered_docs
-            if needle in str(d.get("title", "")).lower()
-            or needle in str(d.get("source_filename", "")).lower()
-        ]
-    if kb_cat_filter != "All":
-        filtered_docs = [
-            d for d in filtered_docs if d.get("category") == kb_cat_filter
-        ]
-
-    if not filtered_docs:
-        render_empty_state(
-            "No matching documents",
-            "Adjust the Knowledge Base search query or category filter above.",
-            compact=True,
-        )
-        return
-
-    df = pd.DataFrame(filtered_docs)
-    table_df = df[
-        ["id", "title", "category", "source_filename", "file_type", "chunk_count", "model_version", "updated_at"]
-    ].rename(
-        columns={
-            "id": "ID",
-            "title": "Title",
-            "category": "Category",
-            "source_filename": "Source File",
-            "file_type": "Type",
-            "chunk_count": "Excerpts",
-            "model_version": "Emb Ver",
-            "updated_at": "Updated",
-        }
-    )
-    st.dataframe(
-        table_df,
-        width="stretch",
-        hide_index=True,
-        column_config={
-            "ID": st.column_config.NumberColumn(width="small"),
-            "Title": st.column_config.TextColumn(width="large"),
-            "Excerpts": st.column_config.NumberColumn(width="small"),
-        },
-    )
-
-    doc_ids = [int(d["id"]) for d in filtered_docs]
-    doc_titles = {int(d["id"]): f"#{d['id']} — {d['title']} ({d['source_filename']})" for d in filtered_docs}
-    sel_c1, sel_c2 = st.columns([3.2, 1], vertical_alignment="bottom")
-    selected_doc_id = sel_c1.selectbox(
-        "Inspect or Delete Document",
-        doc_ids,
-        format_func=lambda did: doc_titles[did],
-        key="kb_inspect_select",
-    )
-
-    doc = service.get_kb_document(selected_doc_id)
-    if sel_c2.button(
-        "Delete Document",
-        type="secondary",
-        disabled=(not can_edit or doc is None),
-        width="stretch",
-        key=f"kb_del_{selected_doc_id}",
-    ):
-        service.delete_kb_document(
-            selected_doc_id, is_authorized=can_edit, auth_token=active_token
-        )
-        st.session_state["kb_flash"] = (
-            f"Deleted KB Document #{selected_doc_id} ('{doc['title']}')."
-        )
-        st.rerun()
-
-    if doc:
-        render_html(
-            f"""
-            <div class="saas-card saas-card--compact">
-                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.45rem;">
-                    <div>
-                        <span class="saas-label">Document #{int(doc['id'])}</span>
-                        <div class="saas-value">{html.escape(doc['title'])}</div>
-                        <div class="saas-meta">Source: <code>{html.escape(doc['source_filename'])}</code></div>
-                    </div>
-                    <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
-                        {badge_html(doc['category'], 'blue')}
-                        {badge_html(str(doc.get('file_type') or 'txt').upper(), 'gray')}
-                        {badge_html(f"{int(doc.get('chunk_count') or 0)} excerpts", 'gray')}
-                    </div>
-                </div>
-            </div>
-            """
-        )
-        with st.expander("View Document Content"):
-            st.text(doc["raw_content"])
+    _render_kb_library_fragment(service, docs, can_edit, active_token)

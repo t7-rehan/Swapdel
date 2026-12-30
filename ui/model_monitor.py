@@ -1,6 +1,7 @@
 """Model Monitor & Dynamic Routing Dashboard: live routing selections, fallbacks, and latency telemetry."""
 
 import html
+from typing import Tuple
 
 import altair as alt
 import pandas as pd
@@ -100,8 +101,23 @@ def _render_routing_planner_fragment(service) -> None:
         st.dataframe(pd.DataFrame(cand_rows), width="stretch", hide_index=True)
 
 
-def _build_monitor_latency_chart(perf: pd.DataFrame) -> alt.Chart:
-    """Build a light-mode horizontal bar chart of average model inference latency."""
+@st.cache_data(max_entries=16, show_spinner=False)
+def _build_monitor_latency_chart_cached(
+    rows: Tuple[Tuple[str, int, float, float, float], ...],
+) -> alt.Chart:
+    """Build and cache light-mode horizontal bar chart of average model inference latency."""
+    perf = pd.DataFrame(
+        [
+            {
+                "model": m,
+                "requests": req,
+                "avg_latency_ms": avg_lat,
+                "max_latency_ms": max_lat,
+                "avg_load_ms": avg_load,
+            }
+            for m, req, avg_lat, max_lat, avg_load in rows
+        ]
+    )
     sorted_models = perf.sort_values("avg_latency_ms", ascending=False)["model"].tolist()
     base = alt.Chart(perf)
     bars = base.mark_bar(height=18, cornerRadiusTopRight=4, cornerRadiusBottomRight=4, color="#2563EB").encode(
@@ -130,6 +146,145 @@ def _build_monitor_latency_chart(perf: pd.DataFrame) -> alt.Chart:
         text=alt.Text("avg_latency_ms:Q", format=".1f"),
     )
     return style_swapdel_chart(bars + labels, height=220, right_pad=28)
+
+
+def _build_monitor_latency_chart(perf: pd.DataFrame) -> alt.Chart:
+    key_rows = tuple(
+        (
+            str(r["model"]),
+            int(r["requests"]),
+            float(r["avg_latency_ms"]),
+            float(r["max_latency_ms"]),
+            float(r["avg_load_ms"]),
+        )
+        for _, r in perf.iterrows()
+    )
+    return _build_monitor_latency_chart_cached(key_rows)
+
+
+@st.fragment
+def _render_routing_events_table_fragment(events: list) -> None:
+    """Paginate large routing decision logs (25 rows/page) inside a fragment."""
+    total = len(events)
+    page_size = 25
+    if total > page_size:
+        total_pages = (total + page_size - 1) // page_size
+        page = min(max(1, int(st.session_state.get("mon_route_page", 1))), total_pages)
+        c_info, c_prev, c_next = st.columns([2.6, 0.8, 0.8], vertical_alignment="center")
+        start = (page - 1) * page_size
+        end = min(total, start + page_size)
+        c_info.caption(f"Showing decisions {start + 1}–{end} of {total} · Page {page}/{total_pages}")
+        c_prev.button(
+            "← Prev",
+            key="mon_route_prev",
+            disabled=(page <= 1),
+            on_click=lambda: st.session_state.__setitem__("mon_route_page", page - 1),
+            width="stretch",
+        )
+        c_next.button(
+            "Next →",
+            key="mon_route_next",
+            disabled=(page >= total_pages),
+            on_click=lambda: st.session_state.__setitem__("mon_route_page", page + 1),
+            width="stretch",
+        )
+        page_events = events[start:end]
+    else:
+        page_events = events
+
+    hist_rows = []
+    for ev in page_events:
+        alt_ids = ", ".join(
+            str(a.get("model_id", "")) for a in ev.get("alternative_models", [])
+        ) or "None"
+        hist_rows.append(
+            {
+                "Event ID": ev["id"],
+                "Ticket ID": ev["ticket_id"],
+                "Task": ev["task"],
+                "Lang": ev["language_code"],
+                "Routing Strategy": ev["routing_strategy"],
+                "Selected Model": ev["selected_model_id"],
+                "Alternative Models": alt_ids,
+                "Selection Reason": ev["selection_reason"],
+                "Actual Latency (ms)": round(float(ev["inference_time_ms"]), 1),
+                "Fallback": "Yes" if ev["fallback_triggered"] else "No",
+                "Hardware": ev["hardware_device"],
+                "Timestamp": ev["created_at"],
+            }
+        )
+    st.dataframe(pd.DataFrame(hist_rows), width="stretch", hide_index=True)
+
+
+@st.fragment
+def _render_inference_history_table_fragment(events: list) -> None:
+    """Paginate large inference execution logs (25 rows/page) before formatting DataFrames."""
+    total = len(events)
+    page_size = 25
+    if total > page_size:
+        total_pages = (total + page_size - 1) // page_size
+        page = min(max(1, int(st.session_state.get("mon_inf_page", 1))), total_pages)
+        c_info, c_prev, c_next = st.columns([2.6, 0.8, 0.8], vertical_alignment="center")
+        start = (page - 1) * page_size
+        end = min(total, start + page_size)
+        c_info.caption(f"Showing events {start + 1}–{end} of {total} · Page {page}/{total_pages}")
+        c_prev.button(
+            "← Prev",
+            key="mon_inf_prev",
+            disabled=(page <= 1),
+            on_click=lambda: st.session_state.__setitem__("mon_inf_page", page - 1),
+            width="stretch",
+        )
+        c_next.button(
+            "Next →",
+            key="mon_inf_next",
+            disabled=(page >= total_pages),
+            on_click=lambda: st.session_state.__setitem__("mon_inf_page", page + 1),
+            width="stretch",
+        )
+        page_events = events[start:end]
+    else:
+        page_events = events
+
+    df = pd.DataFrame(page_events)
+    if "model_revision" not in df.columns:
+        df["model_revision"] = ""
+    if "config_hash" not in df.columns:
+        df["config_hash"] = ""
+    hist_df = df[
+        [
+            "id",
+            "ticket_id",
+            "model_id",
+            "model_revision",
+            "config_hash",
+            "task",
+            "status",
+            "inference_time_ms",
+            "model_loading_time_ms",
+            "error_message",
+            "created_at",
+        ]
+    ].rename(
+        columns={
+            "id": "Event ID",
+            "ticket_id": "Ticket ID",
+            "model_id": "Model ID",
+            "model_revision": "Revision",
+            "config_hash": "Config Hash",
+            "task": "Task",
+            "status": "Status",
+            "inference_time_ms": "Inference (ms)",
+            "model_loading_time_ms": "Load (ms)",
+            "error_message": "Error",
+            "created_at": "Timestamp",
+        }
+    )
+    hist_df["Revision"] = hist_df["Revision"].map(lambda s: str(s)[:12] if s else "—")
+    hist_df["Config Hash"] = hist_df["Config Hash"].map(lambda s: str(s)[:12] if s else "—")
+    hist_df["Inference (ms)"] = hist_df["Inference (ms)"].round(1)
+    hist_df["Load (ms)"] = hist_df["Load (ms)"].round(1)
+    st.dataframe(hist_df, width="stretch", hide_index=True)
 
 
 def _render_routing_dashboard(service) -> None:
@@ -224,28 +379,7 @@ def _render_routing_dashboard(service) -> None:
 
     render_section_header("Executed Routing Decisions", f"Latest {len(events)} recorded ticket routings")
     if events:
-        hist_rows = []
-        for ev in events:
-            alt_ids = ", ".join(
-                str(a.get("model_id", "")) for a in ev.get("alternative_models", [])
-            ) or "None"
-            hist_rows.append(
-                {
-                    "Event ID": ev["id"],
-                    "Ticket ID": ev["ticket_id"],
-                    "Task": ev["task"],
-                    "Lang": ev["language_code"],
-                    "Routing Strategy": ev["routing_strategy"],
-                    "Selected Model": ev["selected_model_id"],
-                    "Alternative Models": alt_ids,
-                    "Selection Reason": ev["selection_reason"],
-                    "Actual Latency (ms)": round(float(ev["inference_time_ms"]), 1),
-                    "Fallback": "Yes" if ev["fallback_triggered"] else "No",
-                    "Hardware": ev["hardware_device"],
-                    "Timestamp": ev["created_at"],
-                }
-            )
-        st.dataframe(pd.DataFrame(hist_rows), width="stretch", hide_index=True)
+        _render_routing_events_table_fragment(events)
     else:
         render_empty_state(
             "No routed ticket executions logged yet",
@@ -338,46 +472,8 @@ def _render_inference_telemetry(service) -> None:
                 st.altair_chart(_build_monitor_latency_chart(perf), width="stretch", theme=None)
 
     events = service.list_inference_events(limit=250)
-    df = pd.DataFrame(events)
-    render_section_header("Recent Execution History", f"Latest {len(df)} recorded inference events")
-    if "model_revision" not in df.columns:
-        df["model_revision"] = ""
-    if "config_hash" not in df.columns:
-        df["config_hash"] = ""
-    hist_df = df[
-        [
-            "id",
-            "ticket_id",
-            "model_id",
-            "model_revision",
-            "config_hash",
-            "task",
-            "status",
-            "inference_time_ms",
-            "model_loading_time_ms",
-            "error_message",
-            "created_at",
-        ]
-    ].rename(
-        columns={
-            "id": "Event ID",
-            "ticket_id": "Ticket ID",
-            "model_id": "Model ID",
-            "model_revision": "Revision",
-            "config_hash": "Config Hash",
-            "task": "Task",
-            "status": "Status",
-            "inference_time_ms": "Inference (ms)",
-            "model_loading_time_ms": "Load (ms)",
-            "error_message": "Error",
-            "created_at": "Timestamp",
-        }
-    )
-    hist_df["Revision"] = hist_df["Revision"].map(lambda s: str(s)[:12] if s else "—")
-    hist_df["Config Hash"] = hist_df["Config Hash"].map(lambda s: str(s)[:12] if s else "—")
-    hist_df["Inference (ms)"] = hist_df["Inference (ms)"].round(1)
-    hist_df["Load (ms)"] = hist_df["Load (ms)"].round(1)
-    st.dataframe(hist_df, width="stretch", hide_index=True)
+    render_section_header("Recent Execution History", f"Latest {len(events)} recorded inference events")
+    _render_inference_history_table_fragment(events)
 
 
 def render() -> None:

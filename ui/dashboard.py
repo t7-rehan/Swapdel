@@ -1,7 +1,7 @@
 """Overview page: centerpiece AI prompt composer, connected pipeline, and HITL analytics."""
 
 import html
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 import altair as alt
 import pandas as pd
@@ -15,6 +15,7 @@ from ui.components import (
     render_html,
     render_pipeline_flow,
     render_routing_strategy_selector,
+    style_swapdel_chart,
 )
 
 SAMPLE_MESSAGES = [
@@ -160,22 +161,19 @@ def _render_kpi_grid(
     render_html(f'<div class="ov-substrip">{sub_html}</div>')
 
 
-def _build_department_sla_chart(dept_perf: List[Dict[str, Any]]) -> alt.Chart:
-    """Build a crisp light-mode horizontal stacked bar chart of department SLA health."""
+@st.cache_data(max_entries=16, show_spinner=False)
+def _build_department_sla_chart_cached(dept_rows: Tuple[Tuple[str, int, int, int, int, float], ...]) -> alt.Chart:
+    """Build and cache light-mode horizontal stacked bar chart of department SLA health."""
     rows: List[Dict[str, Any]] = []
     dept_order = [
-        row["department"]
-        for row in sorted(dept_perf, key=lambda r: int(r["total_tickets"]), reverse=True)
+        r[0] for r in sorted(dept_rows, key=lambda x: x[1], reverse=True)
     ]
-    status_defs = [
+    status_defs = (
         ("On Track / Met", 0),
         ("Approaching", 1),
         ("Overdue", 2),
-    ]
-    for d in dept_perf:
-        total = int(d["total_tickets"])
-        overdue = int(d["overdue_count"])
-        approaching = int(d["approaching_count"])
+    )
+    for dept_name, total, overdue, approaching, awaiting, on_time in dept_rows:
         on_track = max(0, total - overdue - approaching)
         counts = {
             "On Track / Met": on_track,
@@ -185,18 +183,18 @@ def _build_department_sla_chart(dept_perf: List[Dict[str, Any]]) -> alt.Chart:
         for status_name, order_idx in status_defs:
             rows.append(
                 {
-                    "Department": d["department"],
+                    "Department": dept_name,
                     "SLA Status": status_name,
                     "StatusOrder": order_idx,
                     "Tickets": counts[status_name],
                     "Total Dept Tickets": total,
-                    "Awaiting Response": int(d["awaiting_response"]),
-                    "On-Time %": float(d["sla_compliance_pct"]),
+                    "Awaiting Response": awaiting,
+                    "On-Time %": on_time,
                 }
             )
 
     df = pd.DataFrame(rows)
-    return (
+    chart = (
         alt.Chart(df)
         .mark_bar(height=18, cornerRadius=2)
         .encode(
@@ -244,22 +242,39 @@ def _build_department_sla_chart(dept_perf: List[Dict[str, Any]]) -> alt.Chart:
                 alt.Tooltip("On-Time %:Q", title="On-Time %", format=".1f"),
             ],
         )
-        .properties(height=220, background="transparent", padding={"top": 6, "left": 4, "right": 14, "bottom": 4})
-        .configure_view(stroke=None)
     )
+    return style_swapdel_chart(chart, height=220, right_pad=14)
 
 
-def _build_triage_outcomes_chart(analytics: Dict[str, Any]) -> alt.Chart:
-    """Build a crisp light-mode horizontal bar chart of AI triage and HITL review states."""
-    total = max(1, int(analytics["total_tickets"]))
-    reviewed = int(analytics["reviewed_count"])
-    accepted = int(analytics["accepted_count"])
-    corrected = int(analytics["corrected_count"])
-    other_reviewed = max(0, reviewed - accepted - corrected)
+def _build_department_sla_chart(dept_perf: List[Dict[str, Any]]) -> alt.Chart:
+    key_rows = tuple(
+        (
+            str(d["department"]),
+            int(d["total_tickets"]),
+            int(d["overdue_count"]),
+            int(d["approaching_count"]),
+            int(d["awaiting_response"]),
+            float(d["sla_compliance_pct"]),
+        )
+        for d in dept_perf
+    )
+    return _build_department_sla_chart_cached(key_rows)
 
+
+@st.cache_data(max_entries=16, show_spinner=False)
+def _build_triage_outcomes_chart_cached(
+    total: int,
+    auto_approved: int,
+    needs_review: int,
+    accepted: int,
+    corrected: int,
+    other_reviewed: int,
+) -> alt.Chart:
+    """Build and cache light-mode horizontal bar chart of AI triage and HITL review states."""
+    denom = max(1, total)
     entries = [
-        ("AI-Approved", int(analytics["auto_approved_count"])),
-        ("Needs Review", int(analytics["needs_review_count"])),
+        ("AI-Approved", auto_approved),
+        ("Needs Review", needs_review),
         ("Accepted", accepted),
         ("Corrected", corrected),
     ]
@@ -274,7 +289,7 @@ def _build_triage_outcomes_chart(analytics: Dict[str, Any]) -> alt.Chart:
         {
             "Outcome": label,
             "Tickets": count,
-            "Share %": round(count / total * 100.0, 1),
+            "Share %": round(count / denom * 100.0, 1),
         }
         for label, count in entries
     ]
@@ -324,27 +339,26 @@ def _build_triage_outcomes_chart(analytics: Dict[str, Any]) -> alt.Chart:
         x=alt.X("Tickets:Q"),
         text=alt.Text("Tickets:Q", format="d"),
     )
-    return (
-        (bars + labels)
-        .properties(height=220, background="transparent", padding={"top": 6, "left": 4, "right": 22, "bottom": 4})
-        .configure_view(stroke=None)
+    return style_swapdel_chart(bars + labels, height=220, right_pad=22)
+
+
+def _build_triage_outcomes_chart(analytics: Dict[str, Any]) -> alt.Chart:
+    reviewed = int(analytics["reviewed_count"])
+    accepted = int(analytics["accepted_count"])
+    corrected = int(analytics["corrected_count"])
+    return _build_triage_outcomes_chart_cached(
+        int(analytics["total_tickets"]),
+        int(analytics["auto_approved_count"]),
+        int(analytics["needs_review_count"]),
+        accepted,
+        corrected,
+        max(0, reviewed - accepted - corrected),
     )
 
 
-def render() -> None:
-    """Render the Swapdel Overview homepage with HITL queue and feedback analytics."""
-    service = get_ticket_service()
-
-    render_html(
-        """
-        <div class="swapdel-hero">
-            <div class="hero-eyebrow">AI Ticket Triage &middot; English &middot; Hindi &middot; Marathi</div>
-            <h1>Where should this customer go?</h1>
-            <p>Let AI understand customer issues, analyze sentiment and intelligently route support tickets to the right team.</p>
-        </div>
-        """
-    )
-
+@st.fragment
+def _render_overview_triage_fragment(service) -> None:
+    """Scoped fragment so sample chips, option toggles, and Clear skip rebuilding Overview charts."""
     with st.container(key="overview_composer"):
         render_html(
             """
@@ -430,6 +444,7 @@ def render() -> None:
                     expanded=False,
                 )
             st.session_state["overview_last_result"] = res
+            st.rerun()
         except ValueError as exc:
             st.warning(str(exc))
         except Exception as exc:
@@ -448,6 +463,23 @@ def render() -> None:
 
     _render_section_head("Processing Pipeline", "6-stage multilingual routing & SLA flow")
     render_pipeline_flow(last_res["analysis"] if last_res else None)
+
+
+def render() -> None:
+    """Render the Swapdel Overview homepage with HITL queue and feedback analytics."""
+    service = get_ticket_service()
+
+    render_html(
+        """
+        <div class="swapdel-hero">
+            <div class="hero-eyebrow">AI Ticket Triage &middot; English &middot; Hindi &middot; Marathi</div>
+            <h1>Where should this customer go?</h1>
+            <p>Let AI understand customer issues, analyze sentiment and intelligently route support tickets to the right team.</p>
+        </div>
+        """
+    )
+
+    _render_overview_triage_fragment(service)
 
     ov_data = service.get_overview_dashboard_data()
     sla_metrics = ov_data["sla_metrics"]

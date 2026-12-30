@@ -91,15 +91,28 @@ def test_overview_renders_kpi_grid_and_charts_with_ticket_data(monkeypatch, tmp_
 
 
 def test_styles_enforce_controlled_interaction_rules():
-    from ui.styles import SWAPDEL_CSS
+    from ui.styles import COMPACT_SWAPDEL_CSS, SWAPDEL_CSS
 
-    css_lower = SWAPDEL_CSS.lower()
-    assert "transition: all" not in css_lower
-    assert "@keyframes" not in css_lower
-    assert "infinite" not in css_lower
-    assert "prefers-reduced-motion: reduce" in css_lower
-    assert "cubic-bezier(0.2, 0.8, 0.2, 1)" in css_lower
-    assert "transition: blur" not in css_lower and "filter var(" not in css_lower
+    for label, css_text in (("raw", SWAPDEL_CSS), ("compact", COMPACT_SWAPDEL_CSS)):
+        css_lower = css_text.lower()
+        assert "transition: all" not in css_lower, label
+        assert "transition:all" not in css_lower, label
+        assert "@keyframes" not in css_lower, label
+        assert "infinite" not in css_lower, label
+        assert "prefers-reduced-motion: reduce" in css_lower, label
+        assert "cubic-bezier(0.2,0.8,0.2,1)" in css_lower.replace(", ", ","), label
+        assert "transition: blur" not in css_lower and "filter var(" not in css_lower, label
+    assert len(COMPACT_SWAPDEL_CSS) < len(SWAPDEL_CSS)
+
+
+def test_overview_composer_fragment_interaction(monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    at = AppTest.from_file(APP_PATH, default_timeout=45)
+    at.run()
+    assert not at.exception, at.exception
+    at.button(key="ov_sample_0").click().run()
+    assert not at.exception, at.exception
+    assert "payment was deducted twice" in at.session_state["overview_message"].lower()
 
 
 def test_consistent_subpages_functional_flow(monkeypatch, tmp_path):

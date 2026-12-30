@@ -2,6 +2,7 @@
 
 import ctypes
 import gc
+import importlib.util
 import inspect
 import logging
 import os
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from config.settings import (
@@ -250,10 +252,23 @@ class ModelManager:
 
     @staticmethod
     def is_cuda_available() -> bool:
-        """Check CUDA availability once per process without repeated torch probes."""
+        """Check CUDA availability once per process without slow cold torch imports."""
         cached = getattr(ModelManager, "_cuda_available_global", None)
         if cached is not None:
             return bool(cached)
+        if "torch" not in sys.modules:
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                ver_path = Path(spec.origin).parent / "version.py"
+                if ver_path.is_file():
+                    ver_txt = ver_path.read_text(encoding="utf-8", errors="ignore")
+                    if re.search(
+                        r"^\s*cuda(?:\s*:[^=]+)?\s*=\s*None\b",
+                        ver_txt,
+                        re.MULTILINE,
+                    ):
+                        ModelManager._cuda_available_global = False
+                        return False
         import torch
 
         avail = bool(torch.cuda.is_available())

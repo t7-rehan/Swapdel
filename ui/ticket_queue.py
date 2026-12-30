@@ -162,20 +162,6 @@ def render() -> None:
         tickets = matching_risk[offset : offset + page_size]
         sla_by_id = {t["id"]: all_sla[t["id"]] for t in tickets}
     else:
-        _, total_matches = service.filter_tickets_paginated(
-            search_query=search_q or None,
-            category=None if cat_filter == "All" else cat_filter,
-            department=None if dept_filter == "All" else dept_filter,
-            priority=None if prio_filter == "All" else prio_filter,
-            ticket_status=None if status_filter == "All" else status_filter,
-            human_review_status=review_status_arg,
-            review_outcome=review_outcome_arg,
-            limit=1,
-            offset=0,
-        )
-        total_pages = max(1, (total_matches + page_size - 1) // page_size)
-        current_page = min(current_page, total_pages)
-        st.session_state["queue_page_num"] = current_page
         offset = (current_page - 1) * page_size
         tickets, total_matches = service.filter_tickets_paginated(
             search_query=search_q or None,
@@ -188,6 +174,22 @@ def render() -> None:
             limit=page_size,
             offset=offset,
         )
+        total_pages = max(1, (total_matches + page_size - 1) // page_size)
+        if current_page > total_pages:
+            current_page = total_pages
+            offset = (current_page - 1) * page_size
+            tickets, total_matches = service.filter_tickets_paginated(
+                search_query=search_q or None,
+                category=None if cat_filter == "All" else cat_filter,
+                department=None if dept_filter == "All" else dept_filter,
+                priority=None if prio_filter == "All" else prio_filter,
+                ticket_status=None if status_filter == "All" else status_filter,
+                human_review_status=review_status_arg,
+                review_outcome=review_outcome_arg,
+                limit=page_size,
+                offset=offset,
+            )
+        st.session_state["queue_page_num"] = current_page
         sla_by_id = {
             t["id"]: service.get_ticket_sla(t, sla_targets=sla_targets)
             for t in tickets
@@ -296,7 +298,9 @@ def render() -> None:
         label_visibility="collapsed",
     )
 
-    ticket = service.get_ticket(selected_id)
+    ticket = next((t for t in tickets if int(t["id"]) == int(selected_id)), None)
+    if ticket is None:
+        ticket = service.get_ticket(selected_id)
     if not ticket:
         return
 
@@ -378,9 +382,20 @@ def render() -> None:
 
         alt_scores = json.loads(ticket.get("alternative_scores_json") or "[]")
         if alt_scores:
-            with st.expander("Expand alternative AI category scores"):
-                for item in alt_scores:
-                    st.write(f"- **{item['category']}**: `{item['model_score']:.3f}`")
+            alt_exp = st.expander(
+                "Expand alternative AI category scores",
+                expanded=False,
+                key=f"queue_alt_scores_exp_{ticket['id']}",
+                on_change="rerun",
+            )
+            if alt_exp.open:
+                with alt_exp:
+                    st.markdown(
+                        "\n".join(
+                            f"- **{item['category']}**: `{item['model_score']:.3f}`"
+                            for item in alt_scores
+                        )
+                    )
 
     with right:
         with st.container(border=True):
@@ -509,13 +524,15 @@ def render() -> None:
                 st.rerun()
 
     # --- Semantic Duplicate, KB, Explainability & Audit Panels (Scoped Fragment) ---
-    _render_ticket_insights_fragment(service, int(ticket["id"]))
+    _render_ticket_insights_fragment(service, int(ticket["id"]), initial_ticket=ticket)
 
 
 @st.fragment
-def _render_ticket_insights_fragment(service, ticket_id: int) -> None:
+def _render_ticket_insights_fragment(
+    service, ticket_id: int, initial_ticket: dict | None = None
+) -> None:
     """Scoped fragment so duplicate checks, threshold tweaks, and attribution stay fast."""
-    ticket = service.get_ticket(ticket_id)
+    ticket = initial_ticket if initial_ticket is not None else service.get_ticket(ticket_id)
     if not ticket:
         return
 
@@ -556,17 +573,20 @@ def _render_ticket_insights_fragment(service, ticket_id: int) -> None:
         similar = memo["similar"]
         kb_res = memo["kb_res"]
         expl = memo["expl"]
+        audit_events = memo["audit_events"]
     else:
         similar = service.find_similar_tickets(
             ticket["id"], similarity_threshold=q_threshold, auto_backfill=False
         )
         kb_res = service.retrieve_kb_for_ticket(ticket)
         expl = service.get_ticket_explainability(ticket["id"])
+        audit_events = service.get_ticket_audit_trail(ticket["id"])
         st.session_state["_tq_panel_memo"] = {
             "key": memo_key,
             "similar": similar,
             "kb_res": kb_res,
             "expl": expl,
+            "audit_events": audit_events,
         }
 
     render_similar_tickets_panel(
@@ -596,5 +616,4 @@ def _render_ticket_insights_fragment(service, ticket_id: int) -> None:
             )
             st.rerun(scope="fragment")
 
-    audit_events = service.get_ticket_audit_trail(ticket["id"])
     render_audit_timeline_panel(audit_events, ticket_id=ticket["id"], expanded=False)

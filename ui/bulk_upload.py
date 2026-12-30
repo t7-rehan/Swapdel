@@ -78,6 +78,37 @@ def _build_bulk_dist_chart(df: pd.DataFrame, dim_col: str, bar_color: str) -> al
     return style_swapdel_chart(chart, height=165, right_pad=10)
 
 
+def _render_paginated_bulk_rows(records: List[Dict[str, Any]], key_prefix: str) -> None:
+    """Paginate large bulk processed-ticket tables (25 rows/page) to avoid large Arrow mounts."""
+    total = len(records)
+    if total <= 25:
+        st.dataframe(pd.DataFrame(records), width="stretch", hide_index=True)
+        return
+    page_size = 25
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page_key = f"{key_prefix}_page"
+    page = min(max(1, int(st.session_state.get(page_key, 1))), total_pages)
+    c_info, c_prev, c_next = st.columns([2.6, 0.8, 0.8], vertical_alignment="center")
+    start = (page - 1) * page_size
+    end = min(total, start + page_size)
+    c_info.caption(f"Showing rows {start + 1}–{end} of {total} · Page {page}/{total_pages}")
+    c_prev.button(
+        "← Prev",
+        key=f"{key_prefix}_prev",
+        disabled=(page <= 1),
+        on_click=lambda: st.session_state.__setitem__(page_key, page - 1),
+        width="stretch",
+    )
+    c_next.button(
+        "Next →",
+        key=f"{key_prefix}_next",
+        disabled=(page >= total_pages),
+        on_click=lambda: st.session_state.__setitem__(page_key, page + 1),
+        width="stretch",
+    )
+    st.dataframe(pd.DataFrame(records[start:end]), width="stretch", hide_index=True)
+
+
 def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, Any]) -> None:
     """Render live progress, controls, distributions, and downloadable CSV for one bulk job."""
     job_id = job["job_id"]
@@ -187,7 +218,9 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
         processed_records = details["processed_records"]
         st.download_button(
             "Download CSV Results",
-            data=service.export_bulk_job_csv(job_id),
+            data=(lambda jid=job_id: service.export_bulk_job_csv(jid))
+            if processed_records
+            else b"",
             file_name=f"swapdel_{job_id}_results.csv",
             mime="text/csv",
             type="primary",
@@ -229,7 +262,7 @@ def _render_job_summary_block(service, job: Dict[str, Any], details: Dict[str, A
                 st.dataframe(sent_df, width="stretch", hide_index=True, height=150)
 
         render_section_header("Processed Tickets", f"{len(processed_records)} rows saved")
-        st.dataframe(pd.DataFrame(processed_records), width="stretch", hide_index=True)
+        _render_paginated_bulk_rows(processed_records, key_prefix=f"bulk_proc_{job_id}")
 
     if failed_records:
         render_section_header("Failed Records (Retryable)", f"{len(failed_records)} row(s) failed")
@@ -279,7 +312,7 @@ def render() -> None:
             )
             st.download_button(
                 "Download Sample CSV Template",
-                data=SAMPLE_BULK_CSV.encode("utf-8"),
+                data=lambda: SAMPLE_BULK_CSV.encode("utf-8"),
                 file_name="swapdel_bulk_template.csv",
                 mime="text/csv",
                 key="bulk_sample_dl",
@@ -351,8 +384,15 @@ def render() -> None:
                 </div>
                 """
             )
-            with st.expander("Preview first CSV rows"):
-                st.dataframe(pd.DataFrame(spec.preview_rows), width="stretch", hide_index=True)
+            prev_exp = st.expander(
+                "Preview first CSV rows",
+                expanded=False,
+                key="bulk_csv_preview_exp",
+                on_change="rerun",
+            )
+            if prev_exp.open:
+                with prev_exp:
+                    st.dataframe(pd.DataFrame(spec.preview_rows), width="stretch", hide_index=True)
         except Exception as exc:
             st.error(f"CSV validation failed: {exc}")
 

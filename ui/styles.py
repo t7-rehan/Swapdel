@@ -1,5 +1,7 @@
 """Centralized design system and CSS tokens for Swapdel's light-mode AI SaaS UI."""
 
+import re
+
 SWAPDEL_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
@@ -1036,3 +1038,15 @@ div[data-testid="stTabs"] button[data-testid="stTab"][aria-selected="true"] {
 }
 </style>
 """
+
+
+def _compact_css(raw_style_block: str) -> str:
+    """Strip CSS comments and excess formatting whitespace once at import time."""
+    no_comments = re.sub(r"/\*.*?\*/", "", raw_style_block, flags=re.S)
+    collapsed = re.sub(r"\s+", " ", no_comments).strip()
+    collapsed = re.sub(r"\s*([{};])\s*", r"\1", collapsed)
+    collapsed = re.sub(r"(?<=[{;])([a-zA-Z-]+)\s*:\s+", r"\1:", collapsed)
+    return re.sub(r",\s+", ",", collapsed)
+
+
+COMPACT_SWAPDEL_CSS = _compact_css(SWAPDEL_CSS)

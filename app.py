@@ -21,7 +21,7 @@ from ui import (
     ticket_queue,
 )
 from ui.components import NAV_PAGES, render_navigation
-from ui.styles import SWAPDEL_CSS
+from ui.styles import COMPACT_SWAPDEL_CSS
 
 st.set_page_config(
     page_title="swapdel. — Every customer message. Routed intelligently.",
@@ -30,7 +30,7 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
-st.markdown(SWAPDEL_CSS, unsafe_allow_html=True)
+st.markdown(COMPACT_SWAPDEL_CSS, unsafe_allow_html=True)
 
 PAGE_RENDERERS = {
     "Overview": dashboard.render,

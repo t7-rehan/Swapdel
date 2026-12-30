@@ -243,10 +243,18 @@ def render_explorer_section(service) -> None:
     if not active_id:
         return
 
+    _render_explorer_workbench_fragment(service, active_id, force_refresh=inspect_btn)
+
+
+@st.fragment
+def _render_explorer_workbench_fragment(
+    service, active_id: str, force_refresh: bool = False
+) -> None:
+    """Fragment-isolated inspector so compat/inference tests don't rerun all 18 Hub cards."""
     detail: Dict[str, Any] = {}
     detail_err = ""
     detail_memo = st.session_state.get("_explorer_detail_memo") or {}
-    if not inspect_btn and detail_memo.get("model_id") == active_id:
+    if not force_refresh and detail_memo.get("model_id") == active_id:
         detail = detail_memo["detail"]
         detail_err = detail_memo["error"]
     else:
